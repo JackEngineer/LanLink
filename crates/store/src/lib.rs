@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 const MAX_ACTIVE_TRANSFERS: usize = 32;
 const MAX_TRANSFER_HISTORY: usize = 10_000;
+const MAX_MESSAGE_HISTORY: i64 = 100_000;
+const OUTBOX_FILTER: &str = "json_extract(value, '$.direction') = 'outgoing'
+    AND json_extract(value, '$.status') IN ('pending', 'sending')";
 
 #[derive(Clone)]
 pub struct Store {
@@ -37,6 +40,11 @@ CREATE INDEX IF NOT EXISTS messages_peer ON messages(peer);
 CREATE TABLE IF NOT EXISTS transfers (id TEXT PRIMARY KEY, peer TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
         )
+        .execute(&pool)
+        .await?;
+        sqlx::query(&format!(
+            "CREATE INDEX IF NOT EXISTS messages_outbox ON messages(peer) WHERE {OUTBOX_FILTER}"
+        ))
         .execute(&pool)
         .await?;
         let spool_dir = path.parent().unwrap_or(Path::new(".")).join("spool");
@@ -160,6 +168,17 @@ CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
             .map(|v| serde_json::from_str(&v).map_err(Into::into))
             .collect()
     }
+    pub async fn outbox(&self, peer: &str) -> Result<Vec<Message>> {
+        sqlx::query_scalar::<_, String>(&format!(
+            "SELECT value FROM messages WHERE peer=? AND {OUTBOX_FILTER} ORDER BY rowid"
+        ))
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|v| serde_json::from_str(&v).map_err(Into::into))
+        .collect()
+    }
     pub async fn message(&self, id: &str) -> Result<Message> {
         let value: String = sqlx::query_scalar("SELECT value FROM messages WHERE id=?")
             .bind(id)
@@ -169,9 +188,10 @@ CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
         Ok(serde_json::from_str(&value)?)
     }
     pub async fn insert_message(&self, message: &Message) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let existing: Option<String> = sqlx::query_scalar("SELECT value FROM messages WHERE id=?")
             .bind(&message.id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
         if let Some(existing) = existing {
             let existing: Message = serde_json::from_str(&existing)?;
@@ -182,18 +202,20 @@ CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
                     && existing.created_at == message.created_at,
                 "conflicting message ID"
             );
+            tx.commit().await?;
             return Ok(());
         }
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
-        ensure!(count < 100_000, "message history limit reached");
+        ensure!(count < MAX_MESSAGE_HISTORY, "message history limit reached");
         sqlx::query("INSERT INTO messages VALUES (?,?,?)")
             .bind(&message.id)
             .bind(&message.peer_id)
             .bind(serde_json::to_string(message)?)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
     pub async fn save_message(&self, message: &Message) -> Result<()> {
@@ -495,6 +517,220 @@ fn reserves_space(t: &Transfer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn seed_message_history(store: &Store, count: i64) -> Result<()> {
+        let template = Message {
+            id: String::new(),
+            peer_id: "history".into(),
+            direction: Direction::Outgoing,
+            body: "Past message ".repeat(10),
+            created_at: 0,
+            status: MessageStatus::Sent,
+        };
+        sqlx::query(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < ?)
+             INSERT INTO messages SELECT CAST(n AS TEXT), 'history',
+                 json_set(?, '$.id', CAST(n AS TEXT)) FROM ids",
+        )
+        .bind(count)
+        .bind(serde_json::to_string(&template)?)
+        .execute(&store.pool)
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "run in release mode to measure the desktop outbox lookup"]
+    async fn benchmark_outbox_lookup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("test.sqlite3")).await?;
+        seed_message_history(&store, 99_000).await?;
+        let pending = Message {
+            id: "pending".into(),
+            peer_id: "history".into(),
+            direction: Direction::Outgoing,
+            body: "Current message".into(),
+            created_at: 1,
+            status: MessageStatus::Pending,
+        };
+        store.insert_message(&pending).await?;
+        let plan: Vec<String> = sqlx::query(&format!(
+            "EXPLAIN QUERY PLAN SELECT value FROM messages
+             WHERE peer=? AND {OUTBOX_FILTER} ORDER BY rowid"
+        ))
+        .bind("history")
+        .fetch_all(&store.pool)
+        .await?
+        .into_iter()
+        .map(|row| row.get("detail"))
+        .collect();
+        assert!(plan.iter().any(|step| step.contains("messages_outbox")));
+        println!("SQLite query plan: {plan:?}");
+
+        let mut runs = [Vec::new(), Vec::new()];
+        for trial in 0..10 {
+            // Warm both paths once, then alternate which one runs first.
+            for version in [trial % 2, 1 - trial % 2] {
+                let start = std::time::Instant::now();
+                let result = if version == 0 {
+                    store
+                        .messages("history")
+                        .await?
+                        .into_iter()
+                        .filter(|message| {
+                            message.direction == Direction::Outgoing
+                                && matches!(
+                                    message.status,
+                                    MessageStatus::Pending | MessageStatus::Sending
+                                )
+                        })
+                        .collect()
+                } else {
+                    store.outbox("history").await?
+                };
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(result.as_slice(), std::slice::from_ref(&pending));
+                if trial > 0 {
+                    runs[version].push(elapsed);
+                }
+            }
+        }
+        for (name, values) in ["history scan", "indexed outbox"]
+            .into_iter()
+            .zip(&mut runs)
+        {
+            values.sort_by(f64::total_cmp);
+            println!(
+                "{name}: median {:.3} ms, range {:.3}–{:.3} ms, {} runs",
+                values[4],
+                values[0],
+                values[8],
+                values.len()
+            );
+        }
+        println!("Median factor: {:.1}x", runs[0][4] / runs[1][4]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn indexed_outbox_preserves_legacy_order_and_state_transitions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite3");
+        let store = Store::open(&path).await?;
+        sqlx::query("DROP INDEX messages_outbox")
+            .execute(&store.pool)
+            .await?;
+        for peer in ["peer", "other"] {
+            for direction in [Direction::Outgoing, Direction::Incoming] {
+                for (index, status) in [
+                    MessageStatus::Sent,
+                    MessageStatus::Sending,
+                    MessageStatus::Failed,
+                    MessageStatus::Pending,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let message = Message {
+                        id: format!("{peer}-{direction:?}-{index}"),
+                        peer_id: peer.into(),
+                        direction,
+                        body: format!("Message {index}"),
+                        created_at: 4 - index as i64,
+                        status,
+                    };
+                    store.insert_message(&message).await?;
+                }
+            }
+        }
+        store.pool.close().await;
+        let store = Store::open(&path).await?;
+        for peer in ["peer", "other", "unknown"] {
+            let history = store.messages(peer).await?;
+            let expected: Vec<_> = history
+                .into_iter()
+                .filter(|message| {
+                    message.direction == Direction::Outgoing
+                        && matches!(
+                            message.status,
+                            MessageStatus::Pending | MessageStatus::Sending
+                        )
+                })
+                .collect();
+            assert_eq!(store.outbox(peer).await?, expected);
+            for mut message in expected {
+                message.status = MessageStatus::Sent;
+                store.save_message(&message).await?;
+                assert_eq!(store.message(&message.id).await?, message);
+            }
+            assert!(store.outbox(peer).await?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn competing_message_inserts_respect_history_cap_and_remain_idempotent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite3");
+        let store = Store::open(&path).await?;
+        let other_store = Store::open(&path).await?;
+        let first = Message {
+            id: "first".into(),
+            peer_id: "alice".into(),
+            direction: Direction::Incoming,
+            body: "hello".into(),
+            created_at: 0,
+            status: MessageStatus::Sent,
+        };
+        let second = Message {
+            id: "second".into(),
+            peer_id: "bob".into(),
+            ..first.clone()
+        };
+        seed_message_history(&store, MAX_MESSAGE_HISTORY - 1).await?;
+        for (a, b) in [(&first, &second), (&second, &first)] {
+            let (left, right) =
+                tokio::join!(store.insert_message(a), other_store.insert_message(b));
+            let accepted = match (left, right) {
+                (Ok(()), Err(error)) => {
+                    assert_eq!(error.to_string(), "message history limit reached");
+                    a
+                }
+                (Err(error), Ok(())) => {
+                    assert_eq!(error.to_string(), "message history limit reached");
+                    b
+                }
+                outcomes => panic!("expected one accepted message, got {outcomes:?}"),
+            };
+            assert_eq!(store.message(&accepted.id).await?, *accepted);
+            let (left, right) = tokio::join!(
+                store.insert_message(accepted),
+                other_store.insert_message(accepted)
+            );
+            left?;
+            right?;
+            let mut conflicting = accepted.clone();
+            conflicting.body = "different".into();
+            assert_eq!(
+                other_store
+                    .insert_message(&conflicting)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "conflicting message ID"
+            );
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+                .fetch_one(&store.pool)
+                .await?;
+            assert_eq!(count, MAX_MESSAGE_HISTORY);
+            sqlx::query("DELETE FROM messages WHERE id=?")
+                .bind(&accepted.id)
+                .execute(&store.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     fn transfer(id: &str, direction: Direction, size: u64, status: TransferStatus) -> Transfer {
         Transfer {
             id: id.into(),

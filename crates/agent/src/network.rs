@@ -458,18 +458,16 @@ async fn ready(state: &Arc<State>, conn: &mut Connection, peer: &str, session: &
                     let _guard = gate.lock().await;
                     state.authorized(peer, session).await?;
                     let mut controls = vec![Control::Ping];
-                    for mut m in state.store.messages(peer).await? {
-                        if matches!(m.status, MessageStatus::Pending | MessageStatus::Sending)
-                            && m.direction == Direction::Outgoing
-                        {
-                            let control = m.control();
-                            if Frame::Control(control.clone()).encode().is_err() {
-                                m.status = MessageStatus::Failed;
-                                state.store.save_message(&m).await?;
-                                state.changed();
-                                continue;
-                            }
-                            controls.push(control);
+                    for mut m in state.store.outbox(peer).await? {
+                        let control = m.control();
+                        if Frame::Control(control.clone()).encode().is_err() {
+                            m.status = MessageStatus::Failed;
+                            state.store.save_message(&m).await?;
+                            state.changed();
+                            continue;
+                        }
+                        controls.push(control);
+                        if m.status == MessageStatus::Pending {
                             m.status = MessageStatus::Sending;
                             state.store.save_message(&m).await?;
                         }
