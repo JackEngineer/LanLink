@@ -36,12 +36,9 @@ pub fn spool_path(state: &State, t: &Transfer) -> PathBuf {
         }
     ))
 }
-pub async fn download_path(state: &State, t: &Transfer) -> PathBuf {
+pub async fn download_path(state: &State, t: &Transfer) -> std::io::Result<PathBuf> {
     let settings = state.settings.read().await;
-    download_path_in(&settings, t)
-}
-fn download_path_in(settings: &Settings, t: &Transfer) -> PathBuf {
-    Path::new(&settings.download_dir).join(format!("{}-{}", t.id, safe_name(&t.name)))
+    lanlink_store::download_path(&settings, t).await
 }
 pub async fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -87,21 +84,23 @@ pub async fn enforce_incoming_limit(
     {
         return Ok(false);
     }
-    let dest = download_path_in(settings, t);
     if t.offset == t.size
         && matches!(
             t.status,
             TransferStatus::Transferring | TransferStatus::Paused
         )
-        && matches_download(&dest, t).await?
     {
-        record_completion(state, t, &dest).await?;
-    } else {
-        remove_partial(state, t).await?;
-        t.status = TransferStatus::Rejected;
-        t.error = Some("file exceeds configured limit".into());
-        state.store.save_transfer(t).await?;
+        let dest = lanlink_store::download_path(settings, t).await?;
+        if matches_download(&dest, t).await? {
+            record_completion(state, t, &dest).await?;
+            state.changed();
+            return Ok(true);
+        }
     }
+    remove_partial(state, t).await?;
+    t.status = TransferStatus::Rejected;
+    t.error = Some("file exceeds configured limit".into());
+    state.store.save_transfer(t).await?;
     state.changed();
     Ok(true)
 }
@@ -202,7 +201,7 @@ pub async fn finalize(state: &State, t: &mut Transfer) -> Result<()> {
 }
 pub async fn publish(state: &State, t: &mut Transfer, settings: &Settings) -> Result<()> {
     let path = spool_path(state, t);
-    let dest = download_path_in(settings, t);
+    let dest = lanlink_store::download_path(settings, t).await?;
     match fs::hard_link(&path, &dest).await {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -232,8 +231,14 @@ async fn record_completion(state: &State, t: &mut Transfer, dest: &Path) -> Resu
     t.status = TransferStatus::Completed;
     t.error = None;
     state.store.save_transfer(t).await?;
-    remove_partial(state, t).await?;
+    cleanup_completed_partial(state, t).await;
     Ok(())
+}
+
+async fn cleanup_completed_partial(state: &State, t: &Transfer) {
+    if let Err(error) = remove_partial(state, t).await {
+        tracing::warn!(transfer_id = %t.id, %error, "completed transfer cleanup failed");
+    }
 }
 
 async fn pause_incoming(state: &State, t: &mut Transfer) -> Result<()> {
@@ -272,9 +277,11 @@ pub async fn recover(state: &State) -> Result<()> {
     let transfers = state.store.transfers().await?;
     let settings = state.settings.read().await.clone();
     for mut t in transfers.clone() {
-        if t.status == TransferStatus::Completed
-            || (t.direction == Direction::Incoming && t.status == TransferStatus::Failed)
-        {
+        if t.status == TransferStatus::Completed {
+            cleanup_completed_partial(state, &t).await;
+            continue;
+        }
+        if t.direction == Direction::Incoming && t.status == TransferStatus::Failed {
             remove_partial(state, &t).await?;
             continue;
         }
@@ -318,13 +325,18 @@ pub async fn recover(state: &State) -> Result<()> {
     }
     let known: std::collections::HashSet<_> =
         transfers.iter().map(|t| spool_path(state, t)).collect();
-    let mut entries = fs::read_dir(state.root.join("spool")).await?;
+    let spool = state.root.join("spool");
+    let mut entries = fs::read_dir(&spool).await?;
+    let mut orphan_removed = false;
     while let Some(entry) = entries.next_entry().await? {
         if !known.contains(&entry.path()) && entry.file_type().await?.is_file() {
             fs::remove_file(entry.path()).await?;
+            orphan_removed = true;
         }
     }
-    sync_dir(&state.root.join("spool")).await?;
+    if orphan_removed {
+        sync_dir(&spool).await?;
+    }
     Ok(())
 }
 pub struct UploadGuard {
@@ -468,7 +480,7 @@ mod tests {
         completed.status = TransferStatus::Completed;
         completed.offset = completed.size;
         state.store.insert_transfer(&completed).await?;
-        let destination = download_path(&state, &completed).await;
+        let destination = download_path(&state, &completed).await?;
         fs::write(&destination, b"done").await?;
         assert!(
             state
@@ -573,7 +585,7 @@ mod tests {
             &mut offset,
         )
         .await?;
-        let dest = download_path(&state, &t).await;
+        let dest = download_path(&state, &t).await?;
         fs::write(&dest, b"existing user data").await?;
         assert!(finalize(&state, &mut t).await.is_err());
         assert_eq!(fs::read(&dest).await?, b"existing user data");
@@ -597,7 +609,7 @@ mod tests {
             t.sha256 = hex::encode(Sha256::digest(bytes));
             state.store.reserve(&t).await?;
             let partial = spool_path(&state, &t);
-            let destination = download_path(&state, &t).await;
+            let destination = download_path(&state, &t).await?;
             fs::write(&partial, bytes).await?;
             if published {
                 fs::hard_link(&partial, &destination).await?;
@@ -611,6 +623,109 @@ mod tests {
             } else {
                 assert_eq!(stored.status, TransferStatus::Rejected);
                 assert!(!fs::try_exists(destination).await?);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_preserves_a_legacy_destination_when_finalizing() -> Result<()> {
+        let bytes = b"fully received";
+        for legacy_contents in [
+            None,
+            Some(bytes.as_slice()),
+            Some(b"different bytes".as_slice()),
+        ] {
+            let root = tempfile::tempdir()?;
+            let state = test_state(root.path()).await?;
+            let mut t = transfer(bytes.len() as u64);
+            t.name = ". .report.txt".into();
+            t.offset = t.size;
+            t.sha256 = hex::encode(Sha256::digest(bytes));
+            state.store.reserve(&t).await?;
+            let partial = spool_path(&state, &t);
+            fs::write(&partial, bytes).await?;
+            let directory = root.path().join("downloads");
+            let legacy = directory.join(format!("{}-.report.txt", t.id));
+            let canonical = directory.join(format!("{}-report.txt", t.id));
+            if let Some(contents) = legacy_contents {
+                fs::write(&legacy, contents).await?;
+            }
+
+            recover(&state).await?;
+
+            let stored = state.store.transfer(&t.id).await?;
+            assert_eq!(stored.name, t.name);
+            assert!(!fs::try_exists(partial).await?);
+            if let Some(contents) = legacy_contents {
+                assert_eq!(fs::read(&legacy).await?, contents);
+                assert!(!fs::try_exists(canonical).await?);
+                assert_eq!(
+                    stored.status,
+                    if contents == bytes {
+                        TransferStatus::Completed
+                    } else {
+                        TransferStatus::Failed
+                    }
+                );
+            } else {
+                assert_eq!(stored.status, TransferStatus::Completed);
+                assert_eq!(fs::read(canonical).await?, bytes);
+                assert!(!fs::try_exists(legacy).await?);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn published_transfer_stays_completed_across_spool_cleanup_outcomes() -> Result<()> {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Partial {
+            Missing,
+            File,
+            Directory,
+        }
+
+        for bytes in [b"".as_slice(), b"published".as_slice()] {
+            for partial_kind in [Partial::Missing, Partial::File, Partial::Directory] {
+                let root = tempfile::tempdir()?;
+                let state = test_state(root.path()).await?;
+                let mut t = transfer(bytes.len() as u64);
+                t.offset = t.size;
+                t.sha256 = hex::encode(Sha256::digest(bytes));
+                state.store.reserve(&t).await?;
+                let destination = download_path(&state, &t).await?;
+                let partial = spool_path(&state, &t);
+                fs::write(&destination, bytes).await?;
+                match partial_kind {
+                    Partial::Missing => {}
+                    Partial::File => fs::hard_link(&destination, &partial).await?,
+                    Partial::Directory => fs::create_dir(&partial).await?,
+                }
+
+                record_completion(&state, &mut t, &destination)
+                    .await
+                    .with_context(|| format!("record completion with {partial_kind:?} partial"))?;
+                assert_eq!(t.status, TransferStatus::Completed);
+                assert_eq!(state.store.transfer(&t.id).await?, t);
+                assert_eq!(fs::read(&destination).await?, bytes);
+                assert_eq!(
+                    fs::try_exists(&partial).await?,
+                    partial_kind == Partial::Directory
+                );
+                drop(state);
+
+                let restarted = test_state(root.path()).await?;
+                recover(&restarted).await?;
+                assert_eq!(restarted.store.transfer(&t.id).await?, t);
+                if partial_kind == Partial::Directory {
+                    fs::remove_dir(&partial).await?;
+                    fs::hard_link(&destination, &partial).await?;
+                    recover(&restarted).await?;
+                    assert_eq!(restarted.store.transfer(&t.id).await?, t);
+                }
+                assert!(!fs::try_exists(&partial).await?);
+                assert_eq!(fs::read(&destination).await?, bytes);
             }
         }
         Ok(())

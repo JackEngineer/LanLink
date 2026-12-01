@@ -435,7 +435,7 @@ async fn download(
         t.direction == Direction::Incoming && t.status == TransferStatus::Completed,
         "file is not complete"
     );
-    let file = tokio::fs::File::open(files::download_path(&s, &t).await).await?;
+    let file = tokio::fs::File::open(files::download_path(&s, &t).await?).await?;
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(file));
     Ok(attachment(&t.name, t.size, body))
 }
@@ -509,7 +509,82 @@ async fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::FromRequest;
+    use axum::{body::to_bytes, extract::FromRequest};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn previous_download_urls_serve_historical_files_after_restart() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let contents = b"previously received contents";
+        let mut history = Vec::new();
+        {
+            let previous = crate::state::test_state(root.path()).await?;
+            for (name, disk_name) in [
+                ("ordinary.txt", "ordinary.txt"),
+                (". .report.txt", ".report.txt"),
+                #[cfg(unix)]
+                ("report. .", "report."),
+            ] {
+                let transfer = Transfer {
+                    id: Uuid::new_v4().to_string(),
+                    peer_id: "a".repeat(64),
+                    direction: Direction::Incoming,
+                    name: name.into(),
+                    size: contents.len() as u64,
+                    sha256: hex::encode(Sha256::digest(contents)),
+                    offset: contents.len() as u64,
+                    status: TransferStatus::Completed,
+                    failure_kind: None,
+                    error: None,
+                    created_at: 1,
+                };
+                let path = root
+                    .path()
+                    .join("downloads")
+                    .join(format!("{}-{disk_name}", transfer.id));
+                tokio::fs::write(&path, contents).await?;
+                previous.store.insert_transfer(&transfer).await?;
+                history.push((transfer, path));
+            }
+        }
+
+        let state = Arc::new(crate::state::test_state(root.path()).await?);
+        files::recover(&state).await?;
+        let router = router(
+            state.clone(),
+            root.path().to_path_buf(),
+            upgrade::Updater::new(root.path(), root.path(), 0),
+        );
+        for (transfer, path) in history {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/transfers/{}/download", transfer.id))
+                        .header(header::HOST, &state.host)
+                        .header(header::ORIGIN, &state.origin)
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK, "{}", transfer.name);
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "application/octet-stream"
+            );
+            assert_eq!(
+                response.headers()[header::CONTENT_LENGTH].to_str()?,
+                contents.len().to_string()
+            );
+            assert!(response.headers().contains_key(header::CONTENT_DISPOSITION));
+            assert_eq!(
+                to_bytes(response.into_body(), contents.len()).await?,
+                contents.as_slice()
+            );
+            assert_eq!(tokio::fs::read(path).await?, contents);
+            assert_eq!(state.store.transfer(&transfer.id).await?, transfer);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn tiny_upload_succeeds_with_less_than_maximum_file_size_free() -> anyhow::Result<()> {

@@ -30,9 +30,11 @@
 | 首次 multipart 传输失败、混合批次错误提示被覆盖、打包进程检查及日志问题              | 分别保留启动完整传输、浏览器批次交互及平台验证证据。缺少生成 multipart 边界、批次顺序及脚本失败条件的自动测试。[首次失败](acceptance.md#首次失败与修复) · [审查记录](evidence/review.md#delivery-findings-and-validation)                    |
 | v0.2.1 手机页面延迟旧响应恢复已结束界面、暂时断线后无法恢复                          | Web 固定用例覆盖迟到轮询、暂时失败和重新打开页面。还需生成轮询、重载与会话结束的事件顺序。[手机页面测试](../apps/web/src/mobile-page.test.mjs) · [手机文字验收](mobile-session-text.md)                                                      |
 
-## 文件名归一化的反例
+## 文件名归一化与历史下载
 
-对 `report. .` 调用 `safe_name` 得到 `report.`，再次调用得到 `report`。编译并执行现有函数复现了这两个结果。已下载文件的查找和存储配额都使用此函数推导磁盘路径。修改归一化规则时需要保留历史路径的可访问性。[协议](../crates/protocol/src/lib.rs) · [文件路径](../crates/agent/src/files.rs) · [存储配额](../crates/store/src/lib.rs)
+旧规则先后修剪空白和点，`report. .` 第一次变成 `report.`，第二次才变成 `report`。现在 `safe_name` 一次去掉首尾交错的点和空白。属性测试覆盖混合边缘字符、Windows 保留名和 UTF-8 截断边界。[协议测试](../crates/protocol/src/lib.rs)
+
+下载、配额和发布恢复共用路径查找逻辑。若旧规则推导出的路径仍存在，继续使用该路径。重启后的 HTTP 测试使用原下载 URL 核对内容和历史记录。存储测试验证旧文件占用计入配额、移走后归还额度。恢复测试覆盖继续使用已发布的旧文件、保留冲突文件和首次以新名称发布。[下载测试](../crates/agent/src/http.rs) · [存储测试](../crates/store/src/lib.rs) · [恢复测试](../crates/agent/src/files.rs)
 
 ## 运行
 

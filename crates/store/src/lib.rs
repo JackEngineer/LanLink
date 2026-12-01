@@ -13,6 +13,24 @@ const MAX_MESSAGE_HISTORY: i64 = 100_000;
 const OUTBOX_FILTER: &str = "json_extract(value, '$.direction') = 'outgoing'
     AND json_extract(value, '$.status') IN ('pending', 'sending')";
 
+pub async fn download_path(settings: &Settings, t: &Transfer) -> std::io::Result<PathBuf> {
+    let directory = Path::new(&settings.download_dir);
+    let name = safe_name(&t.name);
+    if name != t.name {
+        let legacy_name = legacy_safe_name(&t.name);
+        if legacy_name != name {
+            // Existing downloads keep the path computed from their stored name by old agents.
+            let legacy = directory.join(format!("{}-{legacy_name}", t.id));
+            match tokio::fs::symlink_metadata(&legacy).await {
+                Ok(_) => return Ok(legacy),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(directory.join(format!("{}-{name}", t.id)))
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub pool: SqlitePool,
@@ -429,7 +447,7 @@ CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
             ensure!(
                 existing.direction == Direction::Incoming
                     && existing.peer_id == offer.peer_id
-                    && existing.name == offer.name
+                    && (existing.name == offer.name || safe_name(&existing.name) == offer.name)
                     && existing.size == offer.size
                     && existing.sha256 == offer.sha256,
                 "conflicting transfer ID"
@@ -478,7 +496,9 @@ CREATE INDEX IF NOT EXISTS transfers_peer ON transfers(peer);",
     async fn reserved_bytes(&self, t: &Transfer, settings: Option<&Settings>) -> Result<u64> {
         let path = match (t.direction, t.status, settings) {
             (Direction::Incoming, TransferStatus::Completed, Some(settings)) => {
-                Path::new(&settings.download_dir).join(format!("{}-{}", t.id, safe_name(&t.name)))
+                download_path(settings, t)
+                    .await
+                    .context("cannot reconcile transfer storage")?
             }
             (Direction::Outgoing, TransferStatus::Failed, _) => {
                 self.spool_dir.join(format!("{}.send", t.id))
@@ -783,24 +803,31 @@ mod tests {
                 },
             )
             .await?;
-        let completed = transfer(
-            "completed",
-            Direction::Incoming,
-            DISK_QUOTA,
-            TransferStatus::Completed,
-        );
-        let path = dir.path().join("completed-a.txt");
-        let file = tokio::fs::File::create(&path).await?;
-        file.set_len(DISK_QUOTA).await?;
-        store.insert_transfer(&completed).await?;
-        assert!(store.reserve_upload("next", 1).await.is_err());
-        file.set_len(1).await?;
-        store.reserve_upload("next", DISK_QUOTA - 1).await?;
-        store.release_upload("next").await?;
-        drop(file);
-        tokio::fs::rename(&path, dir.path().join("moved.txt")).await?;
-        store.reserve_upload("next", DISK_QUOTA).await?;
-        store.release_upload("next").await?;
+        for (id, name, on_disk) in [
+            ("current", "a.txt", "current-a.txt"),
+            ("legacy", ". .a.txt", "legacy-.a.txt"),
+        ] {
+            let mut completed = transfer(
+                id,
+                Direction::Incoming,
+                DISK_QUOTA,
+                TransferStatus::Completed,
+            );
+            completed.name = name.into();
+            let path = dir.path().join(on_disk);
+            let file = tokio::fs::File::create(&path).await?;
+            file.set_len(DISK_QUOTA).await?;
+            store.insert_transfer(&completed).await?;
+            assert!(store.reserve_upload("next", 1).await.is_err(), "{id}");
+            file.set_len(1).await?;
+            store.reserve_upload("next", DISK_QUOTA - 1).await?;
+            store.release_upload("next").await?;
+            drop(file);
+            tokio::fs::rename(&path, dir.path().join(format!("moved-{id}.txt"))).await?;
+            store.reserve_upload("next", DISK_QUOTA).await?;
+            store.release_upload("next").await?;
+            assert_eq!(store.transfer(id).await?, completed);
+        }
         let next = transfer(
             "incoming",
             Direction::Incoming,
@@ -808,7 +835,6 @@ mod tests {
             TransferStatus::Transferring,
         );
         store.reserve(&next).await?;
-        assert_eq!(store.transfer("completed").await?, completed);
         Ok(())
     }
     #[tokio::test]
@@ -898,6 +924,32 @@ mod tests {
         conflicting.peer_id = existing.peer_id.clone();
         conflicting.sha256 = "b".repeat(64);
         assert!(store.receive_offer(&conflicting, false, 1).await.is_err());
+        assert_eq!(store.transfer(&existing.id).await?, existing);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn offer_replay_accepts_a_normalized_legacy_name_without_rewriting_it() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("test.sqlite3")).await?;
+        let mut existing = transfer("offer", Direction::Incoming, 4, TransferStatus::Paused);
+        existing.name = ". .report.txt".into();
+        store.insert_transfer(&existing).await?;
+
+        let mut replay = existing.clone();
+        replay.name = safe_name(&existing.name);
+        assert_ne!(replay.name, existing.name);
+        assert_eq!(
+            store.receive_offer(&replay, false, MAX_FILE_SIZE).await?,
+            Some((existing.clone(), false))
+        );
+        replay.name = "other.txt".into();
+        assert!(
+            store
+                .receive_offer(&replay, false, MAX_FILE_SIZE)
+                .await
+                .is_err()
+        );
         assert_eq!(store.transfer(&existing.id).await?, existing);
         Ok(())
     }

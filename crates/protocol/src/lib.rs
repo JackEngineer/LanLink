@@ -240,6 +240,17 @@ pub fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 pub fn safe_name(name: &str) -> String {
+    normalize_name(name, |name| {
+        name.trim_matches(|c: char| c == '.' || c.is_whitespace())
+    })
+}
+
+/// Recreates the filename suffix used for downloads saved with the old edge trimming rule.
+pub fn legacy_safe_name(name: &str) -> String {
+    normalize_name(name, |name| name.trim().trim_matches('.').trim())
+}
+
+fn normalize_name(name: &str, trim_edges: impl FnOnce(&str) -> &str) -> String {
     let mut clean: String = name
         .chars()
         .filter(|c| !c.is_control() && !"/\\<>:\"|?*".contains(*c))
@@ -248,7 +259,7 @@ pub fn safe_name(name: &str) -> String {
     while clean.len() > 180 {
         clean.pop();
     }
-    let clean = clean.trim().trim_matches('.').trim();
+    let clean = trim_edges(&clean);
     let stem = clean.split('.').next().unwrap_or("").to_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
@@ -337,5 +348,63 @@ mod tests {
         }
         assert_eq!(safe_name("照片.png"), "照片.png");
         assert_eq!(safe_name("a\\b/c.txt"), "abc.txt");
+    }
+
+    #[test]
+    fn legacy_file_suffix_retains_historical_trimming() {
+        for (name, legacy, normalized) in [
+            ("report. .", "report.", "report"),
+            (". .CON.txt", ".CON.txt", "download"),
+            (".\u{3000}.照片.png.\u{a0}.", ".照片.png.", "照片.png"),
+        ] {
+            assert_eq!(legacy_safe_name(name), legacy);
+            assert_eq!(safe_name(name), normalized);
+        }
+    }
+
+    #[test]
+    fn normalized_names_are_idempotent_at_mixed_edges() {
+        let edges = ['.', ' ', '\u{a0}', '\u{3000}', '/', '\0'];
+        for first in edges {
+            for second in edges {
+                for third in edges {
+                    let edge = format!("{first}{second}{third}");
+                    for (stem, expected) in [
+                        ("", "download"),
+                        ("report", "report"),
+                        ("照片.png", "照片.png"),
+                        ("report. final.txt", "report. final.txt"),
+                        ("CoN.txt", "download"),
+                        ("lpt9.txt", "download"),
+                    ] {
+                        for name in [
+                            format!("{edge}{stem}"),
+                            format!("{stem}{edge}"),
+                            format!("{edge}{stem}{edge}"),
+                        ] {
+                            let normalized = safe_name(&name);
+                            assert_eq!(safe_name(&normalized), normalized, "{name:?}");
+                            assert_eq!(normalized, expected, "{name:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalized_names_are_idempotent_after_truncation() {
+        for character in ['a', 'é', '界', '🦀'] {
+            let max = 120.min(180 / character.len_utf8());
+            for count in max - 4..=max + 2 {
+                let stem = character.to_string().repeat(count);
+                let name = format!("{stem}. . suffix");
+                let normalized = safe_name(&name);
+                assert_eq!(safe_name(&normalized), normalized, "{name:?}");
+                assert!(normalized.len() <= 180, "{name:?}");
+                assert!(normalized.chars().count() <= 120, "{name:?}");
+                assert!(normalized.starts_with(&character.to_string().repeat(count.min(max))));
+            }
+        }
     }
 }
