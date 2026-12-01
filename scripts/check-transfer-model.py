@@ -30,6 +30,9 @@ def reconcile(state: State, partial: bytes | None) -> State:
 def transitions(state: State, source: bytes, expected: bytes):
     if state.status != "receiving":
         if state.partial is not None:
+            if state.status == "completed":
+                # Failed cleanup leaves the published file and its record intact for a retry.
+                yield state
             yield replace(state, partial=None, synced=0)
         return
 
@@ -83,6 +86,8 @@ def check(source: bytes, expected: bytes, destination: bytes | None) -> tuple[in
         for successor in transitions(state, source, expected):
             edge_count += 1
             assert successor.offset >= state.offset, (state, successor)
+            if state.status == "completed":
+                assert successor.status == "completed", (state, successor)
             if successor not in seen:
                 seen.add(successor)
                 pending.append(successor)
