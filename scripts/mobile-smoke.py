@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Verify browser-portal access control and file delivery against a built Agent."""
 
-import argparse
 from contextlib import closing
 import http.client
 import json
 from pathlib import Path
-import tempfile
 from urllib.parse import urlsplit
 import uuid
 
-from smoke import Agent, ports, require, wait_for
+from smoke import require, run_mobile_check, wait_for
 
 
 def request(origin, method, path, *, body=None, headers=None):
@@ -158,23 +156,5 @@ def check(agent):
     print("PASS revocation closes the listener, invalidates credentials, and preserves received files")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent", required=True, type=Path)
-    parser.add_argument("--web-dir", required=True, type=Path)
-    parser.add_argument("--timeout", default=10, type=float)
-    args = parser.parse_args()
-    args.agent = args.agent.resolve()
-    args.web_dir = args.web_dir.resolve()
-    with tempfile.TemporaryDirectory(prefix="lanlink-mobile-smoke-") as data:
-        agent = Agent("desktop", args, Path(data), *ports(2))
-        agent.argv.append("--no-mdns")
-        try:
-            agent.start()
-            check(agent)
-        finally:
-            agent.stop()
-
-
 if __name__ == "__main__":
-    main()
+    run_mobile_check(__doc__, "lanlink-mobile-smoke-", check)
