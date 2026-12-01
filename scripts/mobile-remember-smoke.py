@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Verify remembered mobile browsers across temporary listeners and Agent restarts."""
 
-import argparse
 import copy
 from http.cookiejar import CookieJar
 import json
-from pathlib import Path
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
-from smoke import Agent, ports, require, wait_for
+from smoke import require, run_mobile_check, wait_for
 
 
 class Browser:
@@ -153,23 +150,5 @@ def check(agent):
     print("PASS forgetting a browser disconnects it and keeps it revoked after restarting")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent", required=True, type=Path)
-    parser.add_argument("--web-dir", required=True, type=Path)
-    parser.add_argument("--timeout", default=10, type=float)
-    args = parser.parse_args()
-    args.agent = args.agent.resolve()
-    args.web_dir = args.web_dir.resolve()
-    with tempfile.TemporaryDirectory(prefix="lanlink-mobile-remember-") as directory:
-        agent = Agent("desktop", args, Path(directory), *ports(2))
-        agent.argv.append("--no-mdns")
-        try:
-            agent.start()
-            check(agent)
-        finally:
-            agent.stop()
-
-
 if __name__ == "__main__":
-    main()
+    run_mobile_check(__doc__, "lanlink-mobile-remember-", check)

@@ -75,6 +75,12 @@ class Agent:
 
     def start(self):
         require(self.process is None, f"{self.label} is already started")
+        banner = subprocess.check_output(
+            [self.argv[0], "--version"], text=True, timeout=self.timeout,
+        ).strip()
+        program, _, version = banner.partition(" ")
+        require(program == "lanlink-agent" and len(version.split()) == 1,
+                f"{self.label} returned an unexpected version banner: {banner!r}")
         options = (
             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
             if os.name == "nt" else {"start_new_session": True}
@@ -94,7 +100,8 @@ class Agent:
                 return None
 
         health = wait_for(f"{self.label} health", healthy, bool, self.timeout)
-        require(health.get("status") == "ok" and health.get("version") == "0.2.0",
+        require(health.get("service") == "lanlink" and health.get("status") == "ok"
+                and health.get("version") == version,
                 f"{self.label} returned unexpected health: {health!r}")
         session = self.request("GET", "/session", headers={"Sec-Fetch-Site": "same-origin"})
         self.token = session["token"]
@@ -249,6 +256,24 @@ def ports(count):
     finally:
         for reservation in reservations:
             reservation.close()
+
+
+def run_mobile_check(description, directory_prefix, check):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--agent", required=True, type=Path)
+    parser.add_argument("--web-dir", required=True, type=Path)
+    parser.add_argument("--timeout", default=10, type=float)
+    args = parser.parse_args()
+    args.agent = args.agent.resolve()
+    args.web_dir = args.web_dir.resolve()
+    with tempfile.TemporaryDirectory(prefix=directory_prefix) as directory:
+        agent = Agent("desktop", args, Path(directory), *ports(2))
+        agent.argv.append("--no-mdns")
+        try:
+            agent.start()
+            check(agent)
+        finally:
+            agent.stop()
 
 
 def make_file(path, size):

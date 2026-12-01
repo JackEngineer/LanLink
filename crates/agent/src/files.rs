@@ -235,6 +235,38 @@ async fn record_completion(state: &State, t: &mut Transfer, dest: &Path) -> Resu
     remove_partial(state, t).await?;
     Ok(())
 }
+
+async fn pause_incoming(state: &State, t: &mut Transfer) -> Result<()> {
+    let path = spool_path(state, t);
+    match OpenOptions::new().write(true).open(&path).await {
+        Ok(file) if file.metadata().await?.len() >= t.offset => {
+            file.set_len(t.offset).await?;
+            file.sync_all().await?;
+            t.status = TransferStatus::Paused;
+        }
+        _ => {
+            t.status = TransferStatus::Failed;
+            t.error = Some(
+                "acknowledged partial file is missing or shorter than its durable offset".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn pause_transfer(state: &State, t: &mut Transfer) -> Result<()> {
+    if t.direction == Direction::Incoming {
+        pause_incoming(state, t).await?;
+    } else {
+        t.status = TransferStatus::Paused;
+    }
+    state.store.save_transfer(t).await?;
+    if t.status == TransferStatus::Failed {
+        remove_partial(state, t).await?;
+    }
+    Ok(())
+}
+
 pub async fn recover(state: &State) -> Result<()> {
     state.store.recover_messages().await?;
     let transfers = state.store.transfers().await?;
@@ -262,27 +294,13 @@ pub async fn recover(state: &State) -> Result<()> {
             if enforce_incoming_limit(state, &mut t, &settings).await? {
                 continue;
             }
-            let path = spool_path(state, &t);
-            match OpenOptions::new().write(true).open(&path).await {
-                Ok(file) if file.metadata().await?.len() >= t.offset => {
-                    file.set_len(t.offset).await?;
-                    file.sync_all().await?;
-                    if t.offset == t.size {
-                        if let Err(e) = finalize(state, &mut t).await {
-                            t.status = TransferStatus::Failed;
-                            t.error = Some(e.to_string());
-                        }
-                    } else {
-                        t.status = TransferStatus::Paused;
-                    }
-                }
-                _ => {
-                    t.status = TransferStatus::Failed;
-                    t.error = Some(
-                        "acknowledged partial file is missing or shorter than its durable offset"
-                            .into(),
-                    );
-                }
+            pause_incoming(state, &mut t).await?;
+            if t.status == TransferStatus::Paused
+                && t.offset == t.size
+                && let Err(error) = finalize(state, &mut t).await
+            {
+                t.status = TransferStatus::Failed;
+                t.error = Some(error.to_string());
             }
             state.store.save_transfer(&t).await?;
             if t.status == TransferStatus::Failed {

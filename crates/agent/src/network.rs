@@ -414,16 +414,7 @@ async fn session(
                 .into_iter()
                 .filter(|t| t.peer_id == peer_id && t.status == TransferStatus::Transferring)
             {
-                t.status = TransferStatus::Paused;
-                state.store.save_transfer(&t).await?;
-                if t.direction == Direction::Incoming {
-                    let file = tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .open(files::spool_path(&state, &t))
-                        .await?;
-                    file.set_len(t.offset).await?;
-                    file.sync_all().await?;
-                }
+                files::pause_transfer(&state, &mut t).await?;
             }
         }
     }
@@ -467,18 +458,16 @@ async fn ready(state: &Arc<State>, conn: &mut Connection, peer: &str, session: &
                     let _guard = gate.lock().await;
                     state.authorized(peer, session).await?;
                     let mut controls = vec![Control::Ping];
-                    for mut m in state.store.messages(peer).await? {
-                        if matches!(m.status, MessageStatus::Pending | MessageStatus::Sending)
-                            && m.direction == Direction::Outgoing
-                        {
-                            let control = m.control();
-                            if Frame::Control(control.clone()).encode().is_err() {
-                                m.status = MessageStatus::Failed;
-                                state.store.save_message(&m).await?;
-                                state.changed();
-                                continue;
-                            }
-                            controls.push(control);
+                    for mut m in state.store.outbox(peer).await? {
+                        let control = m.control();
+                        if Frame::Control(control.clone()).encode().is_err() {
+                            m.status = MessageStatus::Failed;
+                            state.store.save_message(&m).await?;
+                            state.changed();
+                            continue;
+                        }
+                        controls.push(control);
+                        if m.status == MessageStatus::Pending {
                             m.status = MessageStatus::Sending;
                             state.store.save_message(&m).await?;
                         }
@@ -1114,6 +1103,67 @@ mod tests {
         );
         conn.control(Control::Ready { session }).await?;
         Ok(conn)
+    }
+
+    #[tokio::test]
+    async fn disconnect_preserves_only_existing_acknowledged_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = Arc::new(test_state(root.path()).await?);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let server_state = state.clone();
+        let server = tokio::spawn(async move {
+            let permit = server_state.handshakes.clone().acquire_owned().await?;
+            let (socket, _) = listener.accept().await?;
+            session(server_state, socket, false, false, None, None, permit).await
+        });
+        let mut client = authenticated_client(&state, address).await?;
+        assert!(matches!(client.recv_control().await?, Control::Ping));
+        let peer_id = state.active.lock().await.keys().next().unwrap().clone();
+        let mut partials = Vec::new();
+        for len in [
+            Some(0),
+            Some(CHUNK_SIZE - 1),
+            Some(CHUNK_SIZE),
+            Some(CHUNK_SIZE + 1),
+            None,
+        ] {
+            let transfer = Transfer {
+                id: Uuid::new_v4().to_string(),
+                peer_id: peer_id.clone(),
+                direction: Direction::Incoming,
+                name: "partial".into(),
+                size: (2 * CHUNK_SIZE) as u64,
+                sha256: "a".repeat(64),
+                offset: CHUNK_SIZE as u64,
+                status: TransferStatus::Transferring,
+                failure_kind: None,
+                error: None,
+                created_at: now_ms(),
+            };
+            let path = files::spool_path(&state, &transfer);
+            if let Some(len) = len {
+                tokio::fs::write(&path, vec![37; len]).await?;
+            }
+            state.store.insert_transfer(&transfer).await?;
+            partials.push((transfer, path, len));
+        }
+
+        drop(client);
+        let _disconnect = timeout(Duration::from_secs(5), server).await??;
+
+        for (transfer, path, len) in partials {
+            let stored = state.store.transfer(&transfer.id).await?;
+            assert_eq!(stored.offset, transfer.offset);
+            if len.is_some_and(|len| len >= CHUNK_SIZE) {
+                assert_eq!(stored.status, TransferStatus::Paused);
+                assert_eq!(tokio::fs::read(path).await?, vec![37; CHUNK_SIZE]);
+            } else {
+                assert_eq!(stored.status, TransferStatus::Failed);
+                assert!(!tokio::fs::try_exists(path).await?);
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
