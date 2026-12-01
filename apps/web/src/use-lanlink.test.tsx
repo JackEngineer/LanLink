@@ -132,3 +132,101 @@ it('skips a cancelled waiting file and continues after cancelling the active upl
   ])
   expect(useUi.getState().uploads).toEqual([])
 })
+
+const activeOutcomes = ['complete', 'fail', 'cancel-active'] as const
+const queuedOutcomes = [...activeOutcomes, 'cancel-queued'] as const
+const schedules = activeOutcomes.flatMap((first) =>
+  queuedOutcomes.flatMap((second) =>
+    queuedOutcomes.map((third) => [first, second, third] as const),
+  ),
+)
+
+it.each(schedules)(
+  'preserves queue order and isolates upload outcomes (%s, %s, %s)',
+  async (...outcomes) => {
+    const client = new QueryClient()
+    const callers = [uploadActions(client), uploadActions(client)]
+    const entries = outcomes.map((outcome, index) => ({
+      outcome,
+      id: `upload-${index}`,
+      file: new File(['sample'], `file-${index}.txt`),
+      peerId: `peer-${index % 2}`,
+      caller: callers[index % 2],
+      pending: pendingTransfer(),
+    }))
+    const upload = vi
+      .spyOn(api, 'upload')
+      .mockImplementation((_peerId, file, _onProgress, signal) => {
+        const entry = entries.find((item) => item.file === file)!
+        signal.addEventListener(
+          'abort',
+          () => entry.pending.reject(signal.reason),
+          { once: true },
+        )
+        return entry.pending.promise
+      })
+    const attempted = entries.filter(
+      ({ outcome }) => outcome !== 'cancel-queued',
+    )
+    const completed: Transfer[] = []
+    const started: [string, File][] = []
+
+    try {
+      for (const { caller, peerId, file, id } of entries) {
+        caller.startUpload(peerId, file, id)
+        caller.startUpload(peerId, file, id)
+      }
+      for (const { outcome, caller, id } of entries) {
+        if (outcome === 'cancel-queued') caller.dismissUpload(id)
+      }
+
+      for (const { outcome, caller, id, peerId, file, pending } of attempted) {
+        started.push([peerId, file])
+        expect(
+          upload.mock.calls.map(([peer, selected]) => [peer, selected]),
+        ).toEqual(started)
+        expect(
+          useUi
+            .getState()
+            .uploads.filter(({ status }) => status === 'uploading')
+            .map((item) => item.id),
+        ).toEqual([id])
+
+        if (outcome === 'complete') {
+          const result = transfer(peerId, file)
+          completed.push(result)
+          pending.resolve(result)
+        } else if (outcome === 'fail') {
+          pending.reject(new Error('文件保存失败'))
+        } else {
+          caller.dismissUpload(id)
+        }
+
+        await vi.waitFor(
+          () => {
+            expect(
+              useUi.getState().uploads.find((item) => item.id === id)?.status,
+            ).toBe(outcome === 'fail' ? 'failed' : undefined)
+          },
+          { interval: 1 },
+        )
+        expect(
+          client.getQueryData<Transfer[]>(agentKeys.transfers) ?? [],
+        ).toEqual(completed)
+      }
+
+      expect(upload).toHaveBeenCalledTimes(attempted.length)
+      expect(
+        useUi.getState().uploads.map(({ id, status }) => ({ id, status })),
+      ).toEqual(
+        entries
+          .filter(({ outcome }) => outcome === 'fail')
+          .map(({ id }) => ({ id, status: 'failed' })),
+      )
+    } finally {
+      for (const { caller, id } of entries) caller.dismissUpload(id)
+      await Promise.resolve()
+      client.clear()
+    }
+  },
+)

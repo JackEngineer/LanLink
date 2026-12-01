@@ -2,8 +2,10 @@ import errno
 import hashlib
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import combinations, product
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import subprocess
 import stat
@@ -402,15 +404,31 @@ class ReleaseSyncTest(unittest.TestCase):
 
     def test_provenance_cannot_be_bypassed_by_existing_directory_or_cache(self):
         self.add_release(self.new, corrupt=sync.BUNDLE)
-        for location in (self.old / 'downloads' / self.new.tag,
-                         self.root / '.release-sync-cache' / self.new.tag):
-            location.mkdir(parents=True)
-            for name, data in self.package_data(self.new).items():
-                (location / name).write_bytes(data)
-        with self.assertRaisesRegex(sync.SyncError, 'build provenance verification failed'):
-            sync.sync(self.root)
-        self.assertEqual(self.current.resolve(), self.old)
-        self.verifier.assert_called_once()
+        existing = self.old / 'downloads' / self.new.tag
+        cache = self.root / '.release-sync-cache' / self.new.tag
+        packages = self.package_data(self.new)
+        package_urls = {
+            asset[key]
+            for asset in self.releases_api[0]['assets'] if asset['name'] in self.new.packages()
+            for key in ('url', 'browser_download_url')
+        }
+        for has_existing, has_cache, check in product((False, True), repeat=3):
+            with self.subTest(existing=has_existing, cache=has_cache, check=check):
+                for location, present in ((existing, has_existing), (cache, has_cache)):
+                    if present:
+                        location.mkdir(parents=True, exist_ok=True)
+                        for name, data in packages.items():
+                            (location / name).write_bytes(data)
+                    elif location.exists():
+                        shutil.rmtree(location)
+                self.verifier.reset_mock()
+                with patch('sync.open_url', side_effect=self.open_url) as requests:
+                    with self.assertRaisesRegex(sync.SyncError, 'build provenance verification failed'):
+                        sync.sync(self.root, check=check)
+                self.verifier.assert_called_once()
+                self.assertEqual(self.current.resolve(), self.old)
+                self.assertEqual(list(self.releases.iterdir()), [self.old])
+                self.assertTrue(package_urls.isdisjoint(call.args[0] for call in requests.call_args_list))
 
     def test_wrong_ref_unmerged_commit_and_substituted_workflow_are_rejected(self):
         self.add_release(self.new)
@@ -548,6 +566,31 @@ class PackageResumeTest(unittest.TestCase):
             'Accept': 'application/octet-stream', 'Cache-Control': 'no-cache', 'Range': 'bytes=5-',
         }))
         self.assertEqual(stat.S_IMODE(self.partial.stat().st_mode), 0o600)
+
+    def test_every_two_interruption_offsets_resume_to_the_same_verified_package(self):
+        data = bytes(range(16))
+        checksum = digest(data)
+        asset = sync.Asset(self.asset.url, self.asset.api_url, len(data), checksum)
+        partial = sync.partial_path(self.cache, self.version, self.name, asset, checksum)
+        for first, second in combinations(range(1, len(data)), 2):
+            with self.subTest(first=first, second=second):
+                partial.unlink(missing_ok=True)
+                for start, stop in ((0, first), (first, second), (second, len(data))):
+                    headers = {'Content-Length': str(len(data) - start)}
+                    if start:
+                        headers['Content-Range'] = f'bytes {start}-{len(data) - 1}/{len(data)}'
+                    response = Response(data[start:stop], headers, status=206 if start else 200)
+                    with patch('sync.open_url', return_value=response) as request, \
+                            patch('sync.PACKAGE_ATTEMPTS', 1):
+                        if stop < len(data):
+                            with self.assertRaisesRegex(sync.SyncError, 'partial retained'):
+                                sync.download_package(asset, partial, checksum)
+                        else:
+                            sync.download_package(asset, partial, checksum)
+                    request.assert_called_once()
+                    self.assertEqual(request.call_args.kwargs['headers'].get('Range'),
+                                     f'bytes={start}-' if start else None)
+                    self.assertEqual(partial.read_bytes(), data[:stop])
 
     def test_no_progress_and_ignored_range_timeout_preserve_previous_prefix(self):
         prefix = self.data[:100]

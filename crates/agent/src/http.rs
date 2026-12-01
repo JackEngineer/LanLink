@@ -554,32 +554,42 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn escaped_message_over_wire_limit_is_rejected_before_persistence() -> anyhow::Result<()>
-    {
+    async fn message_length_limits_hold_before_persistence() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let state = Arc::new(crate::state::test_state(root.path()).await?);
         let peer = "a".repeat(64);
-        let result = send_message(
-            State(state.clone()),
-            Json(SendMessage {
-                peer_id: peer.clone(),
-                body: "\u{1}".repeat(MAX_MESSAGE_SIZE),
-            }),
-        )
-        .await;
-        assert!(result.is_err());
-        assert!(state.store.messages(&peer).await?.is_empty());
-        let result = send_message(
-            State(state.clone()),
-            Json(SendMessage {
-                peer_id: peer.clone(),
-                body: "a".repeat(MAX_MESSAGE_SIZE),
-            }),
-        )
-        .await
-        .map_err(|error| error.0)?;
-        assert_eq!(result.0.status, MessageStatus::Pending);
-        assert_eq!(state.store.messages(&peer).await?.len(), 1);
+        let empty_record = 1 + serde_json::to_vec(&Control::Chat {
+            id: Uuid::nil().to_string(),
+            body: String::new(),
+            created_at: now_ms(),
+        })?
+        .len();
+        let body_budget = 65_535 - 16 - empty_record;
+        let mut persisted = Vec::new();
+        for (unit, encoded_bytes) in [("a", 1), ("\"", 2), ("é", 2), ("🌱", 4), ("\u{1}", 6)] {
+            let raw_limit = MAX_MESSAGE_SIZE / unit.len();
+            let limit = raw_limit.min(body_budget / encoded_bytes);
+            for count in [0, 1, limit - 1, limit, limit + 1, raw_limit] {
+                let body = unit.repeat(count);
+                let result = send_message(
+                    State(state.clone()),
+                    Json(SendMessage {
+                        peer_id: peer.clone(),
+                        body: body.clone(),
+                    }),
+                )
+                .await;
+                if (1..=limit).contains(&count) {
+                    let message = result.map_err(|error| error.0)?.0;
+                    assert_eq!(message.status, MessageStatus::Pending);
+                    assert_eq!(message.body, body);
+                    persisted.push(message);
+                } else {
+                    assert!(result.is_err(), "accepted {count} copies of {unit:?}");
+                }
+                assert_eq!(state.store.messages(&peer).await?, persisted);
+            }
+        }
         Ok(())
     }
 }
