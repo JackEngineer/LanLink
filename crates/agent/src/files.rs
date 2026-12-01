@@ -36,12 +36,9 @@ pub fn spool_path(state: &State, t: &Transfer) -> PathBuf {
         }
     ))
 }
-pub async fn download_path(state: &State, t: &Transfer) -> PathBuf {
+pub async fn download_path(state: &State, t: &Transfer) -> std::io::Result<PathBuf> {
     let settings = state.settings.read().await;
-    download_path_in(&settings, t)
-}
-fn download_path_in(settings: &Settings, t: &Transfer) -> PathBuf {
-    Path::new(&settings.download_dir).join(format!("{}-{}", t.id, safe_name(&t.name)))
+    lanlink_store::download_path(&settings, t).await
 }
 pub async fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -87,21 +84,23 @@ pub async fn enforce_incoming_limit(
     {
         return Ok(false);
     }
-    let dest = download_path_in(settings, t);
     if t.offset == t.size
         && matches!(
             t.status,
             TransferStatus::Transferring | TransferStatus::Paused
         )
-        && matches_download(&dest, t).await?
     {
-        record_completion(state, t, &dest).await?;
-    } else {
-        remove_partial(state, t).await?;
-        t.status = TransferStatus::Rejected;
-        t.error = Some("file exceeds configured limit".into());
-        state.store.save_transfer(t).await?;
+        let dest = lanlink_store::download_path(settings, t).await?;
+        if matches_download(&dest, t).await? {
+            record_completion(state, t, &dest).await?;
+            state.changed();
+            return Ok(true);
+        }
     }
+    remove_partial(state, t).await?;
+    t.status = TransferStatus::Rejected;
+    t.error = Some("file exceeds configured limit".into());
+    state.store.save_transfer(t).await?;
     state.changed();
     Ok(true)
 }
@@ -202,7 +201,7 @@ pub async fn finalize(state: &State, t: &mut Transfer) -> Result<()> {
 }
 pub async fn publish(state: &State, t: &mut Transfer, settings: &Settings) -> Result<()> {
     let path = spool_path(state, t);
-    let dest = download_path_in(settings, t);
+    let dest = lanlink_store::download_path(settings, t).await?;
     match fs::hard_link(&path, &dest).await {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -481,7 +480,7 @@ mod tests {
         completed.status = TransferStatus::Completed;
         completed.offset = completed.size;
         state.store.insert_transfer(&completed).await?;
-        let destination = download_path(&state, &completed).await;
+        let destination = download_path(&state, &completed).await?;
         fs::write(&destination, b"done").await?;
         assert!(
             state
@@ -586,7 +585,7 @@ mod tests {
             &mut offset,
         )
         .await?;
-        let dest = download_path(&state, &t).await;
+        let dest = download_path(&state, &t).await?;
         fs::write(&dest, b"existing user data").await?;
         assert!(finalize(&state, &mut t).await.is_err());
         assert_eq!(fs::read(&dest).await?, b"existing user data");
@@ -610,7 +609,7 @@ mod tests {
             t.sha256 = hex::encode(Sha256::digest(bytes));
             state.store.reserve(&t).await?;
             let partial = spool_path(&state, &t);
-            let destination = download_path(&state, &t).await;
+            let destination = download_path(&state, &t).await?;
             fs::write(&partial, bytes).await?;
             if published {
                 fs::hard_link(&partial, &destination).await?;
@@ -624,6 +623,55 @@ mod tests {
             } else {
                 assert_eq!(stored.status, TransferStatus::Rejected);
                 assert!(!fs::try_exists(destination).await?);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recovery_preserves_a_legacy_destination_when_finalizing() -> Result<()> {
+        let bytes = b"fully received";
+        for legacy_contents in [
+            None,
+            Some(bytes.as_slice()),
+            Some(b"different bytes".as_slice()),
+        ] {
+            let root = tempfile::tempdir()?;
+            let state = test_state(root.path()).await?;
+            let mut t = transfer(bytes.len() as u64);
+            t.name = ". .report.txt".into();
+            t.offset = t.size;
+            t.sha256 = hex::encode(Sha256::digest(bytes));
+            state.store.reserve(&t).await?;
+            let partial = spool_path(&state, &t);
+            fs::write(&partial, bytes).await?;
+            let directory = root.path().join("downloads");
+            let legacy = directory.join(format!("{}-.report.txt", t.id));
+            let canonical = directory.join(format!("{}-report.txt", t.id));
+            if let Some(contents) = legacy_contents {
+                fs::write(&legacy, contents).await?;
+            }
+
+            recover(&state).await?;
+
+            let stored = state.store.transfer(&t.id).await?;
+            assert_eq!(stored.name, t.name);
+            assert!(!fs::try_exists(partial).await?);
+            if let Some(contents) = legacy_contents {
+                assert_eq!(fs::read(&legacy).await?, contents);
+                assert!(!fs::try_exists(canonical).await?);
+                assert_eq!(
+                    stored.status,
+                    if contents == bytes {
+                        TransferStatus::Completed
+                    } else {
+                        TransferStatus::Failed
+                    }
+                );
+            } else {
+                assert_eq!(stored.status, TransferStatus::Completed);
+                assert_eq!(fs::read(canonical).await?, bytes);
+                assert!(!fs::try_exists(legacy).await?);
             }
         }
         Ok(())
@@ -646,7 +694,7 @@ mod tests {
                 t.offset = t.size;
                 t.sha256 = hex::encode(Sha256::digest(bytes));
                 state.store.reserve(&t).await?;
-                let destination = download_path(&state, &t).await;
+                let destination = download_path(&state, &t).await?;
                 let partial = spool_path(&state, &t);
                 fs::write(&destination, bytes).await?;
                 match partial_kind {

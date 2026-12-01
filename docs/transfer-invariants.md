@@ -10,7 +10,7 @@
 | 断连或重启只丢弃持久偏移后的数据。确认过的前缀缺失时，保留原持久偏移并登记失败。 | `pause_incoming` 先检查实际长度，再截断并同步。`disconnect_preserves_only_existing_acknowledged_bytes` 通过真实回环会话覆盖缺失、空、短、等长和带未确认后缀的部分文件。                                                     |
 | 成功发布的内容与清单一致。已存在的不同内容保持原样。                             | 接收路径检查完整偏移和 SHA-256。重启路径另外核对文件长度。两条路径均用无覆盖硬链接发布，并在目标已存在时比较长度和哈希。`fragment_checkpoint_recovery_and_no_clobber_publication` 覆盖冲突文件保留及恢复后发布。            |
 | 验证与发布之间，取消或撤销的传输不能再正常提交。                                 | 实时验证协程计算哈希后重新获取对端锁，检查会话有效性，并再次读取当前状态。见 [`verify_transfer`](../crates/agent/src/network.rs) 与 [`State::revoke`](../crates/agent/src/state.rs)。这条约束通过代码检查，未进入下方模型。 |
-| 重新收到同一文件报价时，所属设备、方向、文件名、大小和哈希保持一致。             | `receive_offer` 在事务内比较已有记录。重试只重新打开接收失败的传输，偏移回到零。比较范围及重试规则见 [`receive_offer`](../crates/store/src/lib.rs)。                                                                        |
+| 重新收到同一文件报价时，所属设备、方向、归一化后的文件名、大小和哈希保持一致。   | `receive_offer` 在事务内比较已有记录。重试只重新打开接收失败的传输，偏移回到零。比较范围及重试规则见 [`receive_offer`](../crates/store/src/lib.rs)。                                                                        |
 
 修复前，断连收尾直接将磁盘文件长度改为持久偏移。以 SQLite 已确认 1 MiB、实际文件只剩 0 字节为例，截断调用会将文件扩展为 1 MiB 零字节，传输却进入暂停状态。新测试在修复前实测得到 `Paused`，修复后要求得到 `Failed`。
 

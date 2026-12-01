@@ -1429,7 +1429,7 @@ mod tests {
         };
         receiver.store.insert_transfer(&completed).await?;
         tokio::fs::write(
-            files::download_path(&receiver, &completed).await,
+            files::download_path(&receiver, &completed).await?,
             b"published",
         )
         .await?;
@@ -1510,7 +1510,7 @@ mod tests {
         let downloaded = receiver.store.transfer(&healthy.id).await?;
         assert_eq!(downloaded.status, TransferStatus::Completed);
         assert_eq!(
-            tokio::fs::read(files::download_path(&receiver, &downloaded).await).await?,
+            tokio::fs::read(files::download_path(&receiver, &downloaded).await?).await?,
             b"healthy"
         );
         receiver_task.abort();
@@ -1574,7 +1574,7 @@ mod tests {
             ..partial.clone()
         };
         receiver.store.insert_transfer(&completed).await?;
-        let destination = files::download_path(&receiver, &completed).await;
+        let destination = files::download_path(&receiver, &completed).await?;
         tokio::fs::write(&destination, b"published").await?;
         receiver.settings.get_mut().max_file_size = chunk;
 
