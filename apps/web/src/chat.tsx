@@ -1,4 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
 import {
   Check,
   CircleHelp,
@@ -32,6 +36,7 @@ import {
 import { UploadRows } from './transfers'
 import { agentKey, agentKeys, useFileUploads } from './use-lanlink'
 import { useUi } from './ui-state'
+import { waitForPairingCode } from './wait-for-pairing'
 
 export function StartChat() {
   const openSidebar = useUi((state) => state.setSidebarOpen)
@@ -61,11 +66,15 @@ export function PairPeer({
 }) {
   const client = useQueryClient()
   const showPairing = useUi((state) => state.setPairingId)
+  const mutationKey = ['pair', peer.id]
+  const waiting = useIsMutating({ mutationKey }) > 0
   const pair = useMutation({
-    mutationFn: () => api.pair(peer.id),
-    onSuccess: ({ id }) => {
+    mutationKey,
+    mutationFn: async () => {
+      const { id } = await api.pair(peer.id)
       showPairing(id)
       void client.invalidateQueries({ queryKey: agentKey })
+      await waitForPairingCode(client, id)
     },
   })
 
@@ -84,15 +93,16 @@ export function PairPeer({
         <button
           className="button button-primary"
           type="button"
-          disabled={!agentAvailable || !peer.online || pair.isPending}
-          onClick={() => pair.mutate()}
+          disabled={!agentAvailable || !peer.online || waiting}
+          onClick={() => {
+            if (!client.isMutating({ mutationKey })) pair.mutate()
+          }}
         >
-          {pair.isPending ? '正在发起…' : '发起配对'}
+          {waiting ? '正在等待安全码…' : pair.isError ? '重试配对' : '发起配对'}
         </button>
       )}
       {!peer.online && <p>设备已离线。</p>}
-      {pair.isSuccess && !pairing && <p role="status">配对请求已发出。</p>}
-      <InlineError error={pair.error} />
+      {!pairing && !waiting && <InlineError error={pair.error} />}
     </EmptyState>
   )
 }

@@ -22,6 +22,7 @@ interface SidebarProps {
   agentAvailable: boolean
   peersLoading: boolean
   incomingCount: number
+  onConnect: () => void
 }
 
 export function Sidebar({
@@ -31,6 +32,7 @@ export function Sidebar({
   agentAvailable,
   peersLoading,
   incomingCount,
+  onConnect,
 }: SidebarProps) {
   const peerId = useUi((state) => state.peerId)
   const view = useUi((state) => state.view)
@@ -119,6 +121,15 @@ export function Sidebar({
             onSelect={selectPeer}
             empty={peersLoading ? '正在读取设备…' : '暂未发现其他设备'}
           />
+          <button
+            type="button"
+            className="button button-small ml-2 mt-2"
+            aria-haspopup="dialog"
+            disabled={!agentAvailable}
+            onClick={onConnect}
+          >
+            <Link2 size={15} aria-hidden="true" /> 通过地址连接
+          </button>
         </div>
         <div className="sidebar-footer">
           <span className="device-avatar">
@@ -206,8 +217,13 @@ function DeviceGroup({
   )
 }
 
-export function PairingRequests({ pairings }: { pairings: Pairing[] }) {
-  const showPairing = useUi((state) => state.setPairingId)
+export function PairingRequests({
+  pairings,
+  onSelect,
+}: {
+  pairings: Pairing[]
+  onSelect: (pairing: Pairing) => void
+}) {
   if (pairings.length === 0) return null
 
   return (
@@ -216,7 +232,8 @@ export function PairingRequests({ pairings }: { pairings: Pairing[] }) {
         <button
           type="button"
           key={pairing.id}
-          onClick={() => showPairing(pairing.id)}
+          aria-haspopup="dialog"
+          onClick={() => onSelect(pairing)}
         >
           <Link2 size={17} aria-hidden="true" />
           <span className="min-w-0 truncate">
