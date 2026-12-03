@@ -1,6 +1,7 @@
 mod discovery;
 mod files;
 mod http;
+mod manual;
 mod mobile;
 mod mobile_trust;
 mod network;
@@ -25,7 +26,7 @@ struct Args {
     data_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 38761)]
     http_port: u16,
-    #[arg(long, default_value_t = 38762)]
+    #[arg(long, default_value_t = manual::DEFAULT_PORT)]
     tcp_port: u16,
     #[arg(long)]
     name: Option<String>,
@@ -151,6 +152,7 @@ async fn main() -> Result<()> {
         origin: origin.clone(),
         host,
         observations: RwLock::new(HashMap::new()),
+        manual_peers: RwLock::new(HashMap::new()),
         pairings: Mutex::new(HashMap::new()),
         active: Mutex::new(HashMap::new()),
         gates: Mutex::new(HashMap::new()),
@@ -177,11 +179,13 @@ async fn main() -> Result<()> {
     let mdns = if args.no_mdns {
         None
     } else {
-        Some(
-            discovery::start(state.clone())
-                .await
-                .context("mDNS startup failed; --no-mdns permits explicitly configured peers")?,
-        )
+        match discovery::start(state.clone()).await {
+            Ok(daemon) => Some(daemon),
+            Err(error) => {
+                tracing::warn!(%error, "mDNS unavailable; manual connections remain available");
+                None
+            }
+        }
     };
     network::start_reconnect(state.clone());
     let listener_state = state.clone();

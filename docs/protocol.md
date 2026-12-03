@@ -8,6 +8,8 @@ The mDNS service is `_lanlink._tcp.local.`. The TCP listener binds before advert
 
 Each process uses a fresh random suffix in its DNS instance and hostname, retaining it for display-name updates. The persistent ID remains in TXT metadata and drives deduplication. This separates restart announcements from cached goodbye records; it does not create a new device identity.
 
+A user can also enter a LAN IPv4 endpoint. The Agent uses the existing reconnect handshake and encrypted Hello to learn the device ID, then closes the probe without sending application data. The endpoint is an in-memory hint. A later pairing or reconnect opens a new connection and verifies the expected ID again. A TCP connection failure may fall back to another known endpoint for that device.
+
 ## TCP and encryption
 
 The initiator sends nine bytes. The first eight are ASCII `LANLINK1`. The ninth is zero for authenticated reconnect or one for explicit pairing. These bytes are the Noise prologue.
