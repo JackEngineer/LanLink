@@ -1,4 +1,7 @@
-param([ValidateSet("x86_64-pc-windows-msvc")][string]$Target = "x86_64-pc-windows-msvc")
+param(
+  [ValidateSet("x86_64-pc-windows-msvc")][string]$Target = "x86_64-pc-windows-msvc",
+  [switch]$TestMessaging
+)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "../..")
 $Version = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
@@ -45,7 +48,24 @@ Get-ChildItem -LiteralPath $webRoot -Recurse -File | Sort-Object FullName | ForE
 ConvertTo-Json -InputObject $webFiles -Compress | Set-Content "$out/web-files.json" -Encoding UTF8
 Copy-Item "scripts/windows/Install.ps1", "scripts/windows/Launch.ps1", "scripts/windows/Uninstall.ps1" $out
 Copy-Item LICENSE "$out/LICENSE"
-& $setupTests (Get-Item $out).FullName
-if ($LASTEXITCODE -ne 0) { throw "Windows setup tests failed" }
-Compress-Archive -Path "$out/*" -DestinationPath "dist/LANLink-$Version-$Target.zip" -Force
-Get-FileHash "dist/LANLink-$Version-$Target.zip" -Algorithm SHA256
+$archive = Join-Path (Get-Item "dist").FullName "LANLink-$Version-$Target.zip"
+$checkDir = Join-Path (Get-Item "dist").FullName (".package-check-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $checkDir | Out-Null
+try {
+  $candidate = Join-Path $checkDir "candidate.zip"
+  $extracted = Join-Path $checkDir "extracted"
+  $install = Join-Path $checkDir "test install"
+  Compress-Archive -Path "$out/*" -DestinationPath $candidate
+  Expand-Archive -LiteralPath $candidate -DestinationPath $extracted
+  & $setupTests $extracted $install
+  if ($LASTEXITCODE -ne 0) { throw "Windows setup tests failed for the extracted ZIP" }
+
+  if ($TestMessaging) {
+    python -X utf8 -B scripts/smoke.py --manual-connect --agent "$install/current/lanlink-agent.exe" --web-dir "$install/current/web"
+    if ($LASTEXITCODE -ne 0) { throw "Installed Agent messaging test failed" }
+  }
+  Move-Item -LiteralPath $candidate -Destination $archive -Force
+  Get-FileHash -LiteralPath $archive -Algorithm SHA256
+} finally {
+  Remove-Item -LiteralPath $checkDir -Recurse -Force
+}

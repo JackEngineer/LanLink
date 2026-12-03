@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 
@@ -52,11 +53,36 @@ internal static class SetupTests
         }
     }
 
-    static void CheckInstalledAgent(string source, string sandbox)
+    static void CheckShortcut(string sandbox, string launcher)
     {
-        string install = Path.Combine(sandbox, "程序 安装");
+        Require(File.Exists(launcher), "Missing native launcher");
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+        string path = Path.Combine(sandbox, "LANLink.lnk");
+        Setup.SaveShortcut(launcher, path);
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic link = shell.CreateShortcut(path);
+        Require(string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase)
+            && (string)link.Arguments == "--open", "Start Menu link does not open the native launcher");
+    }
+
+    static void CheckHomePage(string url, string indexPath)
+    {
+        byte[] expected = File.ReadAllBytes(indexPath);
+        var request = (HttpWebRequest)WebRequest.Create(url + "/");
+        request.Proxy = null;
+        request.AllowAutoRedirect = false;
+        request.Timeout = request.ReadWriteTimeout = 3000;
+        using (var response = (HttpWebResponse)request.GetResponse())
+        using (var reader = new BinaryReader(response.GetResponseStream()))
+            Require(response.StatusCode == HttpStatusCode.OK && expected.Length > 0 &&
+                expected.SequenceEqual(reader.ReadBytes(expected.Length + 1)),
+                "The installed Agent did not serve its packaged index.html at /");
+    }
+
+    static void CheckInstalledAgent(string source, string install, string sandbox)
+    {
         string data = Path.Combine(sandbox, "用户 数据");
-        Setup.InstallFresh(source, install, delegate {});
+        Setup.InstallFresh(source, install, launcher => CheckShortcut(sandbox, launcher));
         string current = Path.Combine(install, "current");
         string binary = Path.Combine(current, "lanlink-agent.exe");
         var portProbe = new TcpListener(IPAddress.Loopback, 0);
@@ -73,6 +99,7 @@ internal static class SetupTests
             try
             {
                 Setup.WaitForAgent(child, binary, url, data);
+                CheckHomePage(url, Path.Combine(current, "web", "index.html"));
                 // A simultaneous launch may lose the data lock while the installed instance serves the page.
                 using (var other = ExitedProcess()) Setup.WaitForAgent(other, binary, url, data);
             }
@@ -86,6 +113,9 @@ internal static class SetupTests
 
     public static void Main(string[] args)
     {
+        Require(args.Length <= 2, "Expected optional package directory and installation directory");
+        if (args.Length > 0 && Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new PlatformNotSupportedException("The extracted Windows package test requires Windows");
         string sandbox = Path.Combine(Path.GetTempPath(), "lanlink-setup-" + Guid.NewGuid());
         string source = Path.Combine(sandbox, "解压 文件");
         string install = Path.Combine(sandbox, "安装 目录");
@@ -93,8 +123,12 @@ internal static class SetupTests
         try
         {
             CheckFailedStart(sandbox);
-            if (args.Length == 1 && Environment.OSVersion.Platform == PlatformID.Win32NT)
-                CheckInstalledAgent(Path.GetFullPath(args[0]), sandbox);
+            if (args.Length > 0)
+            {
+                string packageInstall = args.Length == 2 ? Path.GetFullPath(args[1]) : Path.Combine(sandbox, "程序 安装");
+                CheckInstalledAgent(Path.GetFullPath(args[0]), packageInstall, sandbox);
+                Console.WriteLine("Installed Agent served its packaged home page from " + packageInstall);
+            }
             Directory.CreateDirectory(Path.Combine(source, "web", "assets"));
             File.WriteAllText(Path.Combine(source, "web", "assets", "main.js"), "offline");
             File.WriteAllText(Path.Combine(source, "web", "index.html"), "LANLink");
@@ -124,18 +158,7 @@ internal static class SetupTests
             }
             catch (IOException) {}
             Require(!Directory.Exists(current), "Published an unusable installation");
-            Setup.InstallFresh(source, install, delegate(string launcher) {
-                Require(File.Exists(launcher), "Missing native launcher");
-                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
-                {
-                    string path = Path.Combine(sandbox, "LANLink.lnk");
-                    Setup.SaveShortcut(launcher, path);
-                    dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-                    dynamic link = shell.CreateShortcut(path);
-                    Require(string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase)
-                        && (string)link.Arguments == "--open", "Start Menu link does not open the native launcher");
-                }
-            });
+            Setup.InstallFresh(source, install, launcher => CheckShortcut(sandbox, launcher));
             Require(Setup.HasPayload(current), "Cannot launch installed payload");
             string stable = Path.Combine(install, "LANLink.exe");
             string updated = Path.Combine(current, "LANLink-Setup.exe");
