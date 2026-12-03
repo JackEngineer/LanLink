@@ -81,6 +81,8 @@ Intel Mac 构建先安装对应 target，再执行 `bash scripts/macos/package.s
 
 [架构文档](docs/architecture.md)解释设计选择。[本机 API](docs/api-contract.md)定义前后端契约。[需求与完成门槛](docs/brief.md)定义验收范围。
 
+[升级路线图](docs/roadmap.md)列出后续版本的产品优先级和验收目标。
+
 ## 开源许可
 
 MIT。见 [LICENSE](LICENSE)。
