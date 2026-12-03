@@ -65,7 +65,7 @@ bash scripts/macos/package.sh
 
 Intel Mac 构建先安装对应 target，再执行 `bash scripts/macos/package.sh x86_64-apple-darwin`。交叉构建不代替 Intel 实机验证。默认开发包使用 ad-hoc 签名。构建可分发的正式版需要 Developer ID 签名和 Apple 公证，配置见[发布手册](deploy/release-sync/README.md#macos-正式版签名与公证)。
 
-在 Windows x64 开发者环境执行 `./scripts/windows/package.ps1`。ZIP 内 `Install.ps1` 将程序安装到当前用户目录。使用 `-StartAtLogin` 选项开启登录启动。防火墙提示仅允许受信任的专用网络。
+在 Windows x64 开发者环境执行 `./scripts/windows/package.ps1`。完整解压构建出的 ZIP，双击 `LANLink-Setup.exe` 即可为当前用户安装并打开应用。防火墙提示仅允许受信任的专用网络。官网 v0.2.1 的安装步骤见[安装指南](docs/install.md#windows)。
 
 安装、启动和卸载说明见 [安装指南](docs/install.md)。
 

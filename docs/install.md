@@ -36,6 +36,10 @@
 
 ## Windows
 
+**包含图形安装程序的新包。** 将 ZIP 全部解压后，双击 `LANLink-Setup.exe`，按提示安装并打开。它安装到当前用户目录，并创建开始菜单快捷方式。已有可用安装时会提示直接打开，可在「设置」中升级。若系统安全策略拦截，请保留提示并停止安装。
+
+**官网 v0.2.1。** 这个版本使用以下脚本安装步骤。
+
 1. 解压 x64 ZIP 到临时目录。
 2. 在 PowerShell 中运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1`。
 3. 如需登录启动，在同一命令末尾添加 `-StartAtLogin`。

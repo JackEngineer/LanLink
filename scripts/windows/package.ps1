@@ -25,10 +25,27 @@ if ($LASTEXITCODE -ne 0) { throw "Agent build failed" }
 $out = "dist/windows-$Target"
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force "$out/web" | Out-Null
+$csc = Join-Path $env:SystemRoot "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+if (-not (Test-Path $csc -PathType Leaf)) { throw "The .NET Framework 4.x C# compiler is required for Windows setup" }
+$compilerArgs = @("/nologo", "/utf8output", "/codepage:65001", "/platform:x64", "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:Microsoft.CSharp.dll")
+& $csc @compilerArgs /target:winexe /win32icon:assets/branding/lanlink.ico "/out:$out/LANLink-Setup.exe" scripts/windows/Setup.cs
+if ($LASTEXITCODE -ne 0) { throw "Windows setup build failed" }
+$setupTests = Join-Path $resourceDir.FullName "Setup.Tests.exe"
+& $csc @compilerArgs /target:exe /main:SetupTests "/out:$setupTests" scripts/windows/Setup.cs scripts/windows/Setup.Tests.cs
+if ($LASTEXITCODE -ne 0) { throw "Windows setup test build failed" }
 Copy-Item "target/$Target/release/lanlink-agent.exe" "$out/lanlink-agent.exe"
 Copy-Item "assets/branding/lanlink.ico" "$out/lanlink.ico"
 Copy-Item "apps/web/dist/*" "$out/web" -Recurse -Force
+$webRoot = (Get-Item "apps/web/dist").FullName
+$webFiles = [ordered]@{}
+Get-ChildItem -LiteralPath $webRoot -Recurse -File | Sort-Object FullName | ForEach-Object {
+  $relative = $_.FullName.Substring($webRoot.Length + 1).Replace('\', '/')
+  $webFiles[$relative] = $_.Length
+}
+ConvertTo-Json -InputObject $webFiles -Compress | Set-Content "$out/web-files.json" -Encoding UTF8
 Copy-Item "scripts/windows/Install.ps1", "scripts/windows/Launch.ps1", "scripts/windows/Uninstall.ps1" $out
 Copy-Item LICENSE "$out/LICENSE"
+& $setupTests (Get-Item $out).FullName
+if ($LASTEXITCODE -ne 0) { throw "Windows setup tests failed" }
 Compress-Archive -Path "$out/*" -DestinationPath "dist/LANLink-$Version-$Target.zip" -Force
 Get-FileHash "dist/LANLink-$Version-$Target.zip" -Algorithm SHA256
