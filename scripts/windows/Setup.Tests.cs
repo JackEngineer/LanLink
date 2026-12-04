@@ -79,6 +79,55 @@ internal static class SetupTests
                 "The installed Agent did not serve its packaged index.html at /");
     }
 
+    static void CheckDesktopCache(string install, string current)
+    {
+        string original = Path.Combine(current, Setup.DesktopShell);
+        string first = Setup.CacheDesktopShell(current, install);
+        Require(Path.GetDirectoryName(Path.GetDirectoryName(first)) == Path.Combine(install, ".desktop") &&
+            File.ReadAllText(first) == File.ReadAllText(original), "Window cache still depends on current");
+        Require(Setup.CacheDesktopShell(current, install) == first, "Unchanged shell created a new cache entry");
+        File.WriteAllText(first, "damaged");
+        Require(Setup.CacheDesktopShell(current, install) == first && File.ReadAllText(first) == File.ReadAllText(original),
+            "Did not repair damaged window cache");
+        File.WriteAllText(original, "new window");
+        string next = Setup.CacheDesktopShell(current, install);
+        Require(first != next && File.ReadAllText(next) == "new window", "Updated window reused its old executable");
+    }
+
+    static void CheckLegacyUpgrade(string source, string sandbox)
+    {
+        string install = Path.Combine(sandbox, "旧版 LANLink");
+        string current = Path.Combine(install, "current");
+        Directory.CreateDirectory(Path.Combine(current, "web"));
+        File.WriteAllText(Path.Combine(current, "web", "index.html"), "old web");
+        File.WriteAllText(Path.Combine(current, "lanlink-agent.exe"), "old Agent");
+        File.WriteAllText(Path.Combine(install, "Launch.ps1"), "old launcher");
+        string resume;
+        try
+        {
+            Setup.UpgradeInstalled(source, install, delegate { throw new IOException("shortcut failed"); }, delegate {}, out resume);
+            throw new Exception("Ignored upgrade failure");
+        }
+        catch (IOException) {}
+        Require(File.ReadAllText(Path.Combine(current, "lanlink-agent.exe")) == "old Agent" &&
+            File.ReadAllText(Path.Combine(install, "Launch.ps1")) == "old launcher" &&
+            !File.Exists(Path.Combine(install, "LANLink.exe")), "Failed upgrade did not restore the existing version");
+        try
+        {
+            Setup.UpgradeInstalled(source, install, delegate { throw new Exception("Shortcut published before verification"); },
+                delegate { throw new IOException("new window did not start"); }, out resume);
+            throw new Exception("Accepted a version that could not open its window");
+        }
+        catch (IOException) {}
+        Require(File.ReadAllText(Path.Combine(current, "web", "index.html")) == "old web" &&
+            File.ReadAllText(Path.Combine(install, "Launch.ps1")) == "old launcher",
+            "An unsuccessful trial launch did not restore the previous installation");
+        Setup.UpgradeInstalled(source, install, launcher => CheckShortcut(sandbox, launcher), delegate {}, out resume);
+        Require(File.Exists(Path.Combine(current, Setup.DesktopShell)) &&
+            File.ReadAllText(Path.Combine(install, "Launch.ps1")) == "Launch.ps1",
+            "Upgrading a browser-only installation lost its desktop launcher");
+    }
+
     static void CheckInstalledAgent(string source, string install, string sandbox)
     {
         string data = Path.Combine(sandbox, "用户 数据");
@@ -143,6 +192,9 @@ internal static class SetupTests
             File.WriteAllText(Path.Combine(source, "LICENSE"), "MIT");
             File.WriteAllText(Path.Combine(source, "web-files.json"),
                 "{\"index.html\":7,\"assets/main.js\":7,\"assets/lazy.js\":4}");
+            try { Setup.InstallFresh(source, install, delegate {}); throw new Exception("Accepted missing desktop window"); }
+            catch (FileNotFoundException) {}
+            File.WriteAllText(Path.Combine(source, Setup.DesktopShell), "desktop window");
             string lazy = Path.Combine(source, "web", "assets", "lazy.js");
             try { Setup.InstallFresh(source, install, delegate {}); throw new Exception("Accepted missing dynamic chunk"); }
             catch (IOException) {}
@@ -151,6 +203,7 @@ internal static class SetupTests
             catch (IOException) {}
             Require(!Directory.Exists(install), "Published a broken website");
             File.WriteAllText(lazy, "test");
+            CheckLegacyUpgrade(source, sandbox);
             try
             {
                 Setup.InstallFresh(source, install, delegate { throw new IOException("shortcut failed"); });
@@ -160,6 +213,7 @@ internal static class SetupTests
             Require(!Directory.Exists(current), "Published an unusable installation");
             Setup.InstallFresh(source, install, launcher => CheckShortcut(sandbox, launcher));
             Require(Setup.HasPayload(current), "Cannot launch installed payload");
+            CheckDesktopCache(install, current);
             string stable = Path.Combine(install, "LANLink.exe");
             string updated = Path.Combine(current, "LANLink-Setup.exe");
             Require(Setup.UpdatedLauncher(install, current, stable) == updated, "Shortcut ignores updated launcher");

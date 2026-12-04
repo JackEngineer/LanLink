@@ -6,7 +6,7 @@ LANLink 是面向 macOS 和 Windows 的开源局域网聊天与文件传输工�
 
 Mac 与 Windows 已通过配对、双向聊天、双向 1 GiB 文件及断线恢复实测。[验收报告](docs/acceptance.md)
 
-Mac 默认打开独立桌面窗口，Windows 通过本机浏览器使用。手机和电脑连同一个可信 Wi‑Fi，电脑确认后即可双向收发文字和文件，不用安装移动端 App。[扫码使用说明](docs/install.md#与手机或平板扫码传文件)
+Mac 和包含图形安装器的新版 Windows 客户端在 LANLink 窗口中收发消息和文件。下方的 Windows 正式版 v0.2.1 使用本机浏览器。手机和电脑连同一个可信 Wi‑Fi，电脑确认后即可双向收发文字和文件，不用安装移动端 App。[扫码使用说明](docs/install.md#与手机或平板扫码传文件)
 
 ## 下载 v0.2.1 正式版
 

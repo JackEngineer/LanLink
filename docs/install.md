@@ -36,7 +36,9 @@
 
 ## Windows
 
-**包含图形安装程序的新包。** 将 ZIP 全部解压后，双击 `LANLink-Setup.exe`，按提示安装并打开。它安装到当前用户目录，并创建开始菜单快捷方式。已有可用安装时会提示直接打开，可在「设置」中升级。若系统安全策略拦截，请保留提示并停止安装。
+**包含独立窗口的新包。** 将 ZIP 全部解压，双击 `LANLink-Setup.exe`。安装完成后会打开 LANLink 聊天窗口，以后可从开始菜单再次打开。已有浏览器版时，按安装器提示升级，原有配对、消息和接收文件会保留。关闭窗口后，后台仍可接收消息和文件。
+
+Windows 聊天窗口需要 Microsoft Edge WebView2 运行时。如果启动时提示缺少此组件，请安装[微软提供的 WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，再从开始菜单打开 LANLink。
 
 **官网 v0.2.1。** 这个版本使用以下脚本安装步骤。
 

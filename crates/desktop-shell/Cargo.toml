@@ -5,12 +5,17 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# Keep the optional macOS UI dependency graph out of the Agent workspace/lockfile.
+# Keep the native UI dependency graph out of the headless Agent workspace.
 [workspace]
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "=0.57.2", default-features = false }
 tao = { version = "=0.37.2", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSScreen", "objc2-core-foundation"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSString"] }

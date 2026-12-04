@@ -1,6 +1,8 @@
 use crate::updates::{self, Update};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::io::Write;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -35,10 +37,21 @@ struct Job {
 
 impl Updater {
     pub fn new(web_dir: &Path, root: &Path, http_port: u16) -> Self {
+        let install = (http_port != 0)
+            .then(|| managed_install(web_dir, root))
+            .flatten();
+        #[cfg(windows)]
+        if std::env::var_os(STARTING).is_some()
+            && let Some(current) = install.as_deref()
+        {
+            // Older update helpers replace only current. Their Start Menu shortcut
+            // still invokes the scripts one directory above the new Agent.
+            if let Err(error) = refresh_legacy_launchers(current) {
+                tracing::warn!(%error, "Could not refresh legacy Windows launchers");
+            }
+        }
         Self {
-            install: (http_port != 0)
-                .then(|| managed_install(web_dir, root))
-                .flatten(),
+            install,
             busy: Arc::new(Mutex::new(())),
             shutdown: CancellationToken::new(),
         }
@@ -236,6 +249,52 @@ fn cleanup(stage: &Path) {
 #[cfg(windows)]
 fn previous(install: &Path) -> PathBuf {
     install.with_file_name(".previous")
+}
+
+#[cfg(windows)]
+fn refresh_legacy_launchers(current: &Path) -> Result<()> {
+    let root = current.parent().context("installation has no parent")?;
+    let previous = previous(current);
+    for name in ["Launch.ps1", "Uninstall.ps1"] {
+        let installed = root.join(name);
+        let old = previous.join(name);
+        if !installed.is_file() || !old.is_file() {
+            continue;
+        }
+        let contents = fs::read(&installed)?;
+        if contents != fs::read(old)? {
+            continue;
+        }
+        let next = fs::read(current.join(name))?;
+        if next != contents {
+            let mut staged = tempfile::NamedTempFile::new_in(root)?;
+            staged.write_all(&next)?;
+            staged.persist(installed)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn refreshes_the_old_start_menu_entry_and_preserves_custom_scripts() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let current = root.join("current");
+    let old = previous(&current);
+    fs::create_dir(&current)?;
+    fs::create_dir(&old)?;
+    for name in ["Launch.ps1", "Uninstall.ps1"] {
+        fs::write(old.join(name), b"original")?;
+        fs::write(current.join(name), b"new")?;
+    }
+    fs::write(root.join("Launch.ps1"), b"original")?;
+    fs::write(root.join("Uninstall.ps1"), b"custom")?;
+    refresh_legacy_launchers(&current)?;
+    refresh_legacy_launchers(&current)?;
+    assert_eq!(fs::read(root.join("Launch.ps1"))?, b"new");
+    assert_eq!(fs::read(root.join("Uninstall.ps1"))?, b"custom");
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -512,10 +571,16 @@ fn extract(archive: &Path, destination: &Path) -> Result<PathBuf> {
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    ensure!(
-        destination.join("Launch.ps1").is_file(),
-        "Windows release launcher is missing"
-    );
+    for name in [
+        "Launch.ps1",
+        "LANLink-Setup.exe",
+        "lanlink-desktop-shell.exe",
+    ] {
+        ensure!(
+            destination.join(name).is_file(),
+            "Windows release is missing {name}"
+        );
+    }
     Ok(destination.to_path_buf())
 }
 

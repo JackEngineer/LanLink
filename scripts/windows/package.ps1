@@ -25,18 +25,23 @@ $resource = Join-Path $resourceDir.FullName "lanlink-$iconHash-$resourceHash.res
 if ($LASTEXITCODE -ne 0) { throw "Icon resource compilation failed" }
 cargo rustc --release --locked --target-dir target --target $Target -p lanlink-agent --bin lanlink-agent -- -C "link-arg=$resource"
 if ($LASTEXITCODE -ne 0) { throw "Agent build failed" }
+cargo rustc --release --locked --target-dir target/desktop-shell --target $Target --manifest-path crates/desktop-shell/Cargo.toml --bin lanlink-desktop-shell -- -C "link-arg=$resource"
+if ($LASTEXITCODE -ne 0) { throw "Desktop window build failed" }
 $out = "dist/windows-$Target"
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force "$out/web" | Out-Null
 $csc = Join-Path $env:SystemRoot "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 if (-not (Test-Path $csc -PathType Leaf)) { throw "The .NET Framework 4.x C# compiler is required for Windows setup" }
 $compilerArgs = @("/nologo", "/utf8output", "/codepage:65001", "/platform:x64", "/reference:System.Windows.Forms.dll", "/reference:System.Web.Extensions.dll", "/reference:Microsoft.CSharp.dll")
-& $csc @compilerArgs /target:winexe /win32icon:assets/branding/lanlink.ico "/out:$out/LANLink-Setup.exe" scripts/windows/Setup.cs
+$setupSource = Join-Path $PSScriptRoot 'Setup.cs'
+$testSource = Join-Path $PSScriptRoot 'Setup.Tests.cs'
+& $csc @compilerArgs /target:winexe /win32icon:assets/branding/lanlink.ico "/out:$out/LANLink-Setup.exe" $setupSource
 if ($LASTEXITCODE -ne 0) { throw "Windows setup build failed" }
 $setupTests = Join-Path $resourceDir.FullName "Setup.Tests.exe"
-& $csc @compilerArgs /target:exe /main:SetupTests "/out:$setupTests" scripts/windows/Setup.cs scripts/windows/Setup.Tests.cs
+& $csc @compilerArgs /target:exe /main:SetupTests "/out:$setupTests" $setupSource $testSource
 if ($LASTEXITCODE -ne 0) { throw "Windows setup test build failed" }
 Copy-Item "target/$Target/release/lanlink-agent.exe" "$out/lanlink-agent.exe"
+Copy-Item "target/desktop-shell/$Target/release/lanlink-desktop-shell.exe" "$out/lanlink-desktop-shell.exe"
 Copy-Item "assets/branding/lanlink.ico" "$out/lanlink.ico"
 Copy-Item "apps/web/dist/*" "$out/web" -Recurse -Force
 $webRoot = (Get-Item "apps/web/dist").FullName
