@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 
 internal static class SetupTests
 {
@@ -63,10 +66,26 @@ internal static class SetupTests
         {
             throw new IOException("Could not save test Start Menu link: " + path + " -> " + launcher, ex);
         }
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-        dynamic link = shell.CreateShortcut(path);
-        Require(string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase)
-            && (string)link.Arguments == "--open", "Start Menu link does not open the native launcher");
+        var link = Setup.NewShellLink();
+        try
+        {
+            ((IPersistFile)link).Load(path, 0);
+            var target = new StringBuilder(32768);
+            var args = new StringBuilder(512);
+            var workingDir = new StringBuilder(32768);
+            var icon = new StringBuilder(32768);
+            int iconIndex;
+            link.GetPath(target, target.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH
+            link.GetArguments(args, args.Capacity);
+            link.GetWorkingDirectory(workingDir, workingDir.Capacity);
+            link.GetIconLocation(icon, icon.Capacity, out iconIndex);
+            Require(string.Equals(target.ToString(), launcher, StringComparison.OrdinalIgnoreCase)
+                && args.ToString() == "--open"
+                && string.Equals(workingDir.ToString(), Path.GetDirectoryName(launcher), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(icon.ToString(), launcher, StringComparison.OrdinalIgnoreCase) && iconIndex == 0,
+                "Start Menu link does not open the native launcher with the correct path, arguments, and icon");
+        }
+        finally { Marshal.FinalReleaseComObject(link); }
     }
 
     static void CheckHomePage(string url, string indexPath)

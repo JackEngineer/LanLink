@@ -5,7 +5,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -264,15 +266,57 @@ internal static class Setup
         SaveShortcut(launcher, Path.Combine(menu, "LANLink.lnk"));
     }
 
+    // IShellLinkW uses Unicode paths and takes the icon path and index separately.
+    // Vtable order follows shobjidl_core.h, including methods not used below.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+        InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr idList);
+        void SetIDList(IntPtr idList);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int capacity);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int capacity);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out ushort key);
+        void SetHotkey(ushort key);
+        void GetShowCmd(out int show);
+        void SetShowCmd(int show);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr hwnd, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+
+    internal static IShellLinkW NewShellLink()
+    {
+        return (IShellLinkW)Activator.CreateInstance(
+            Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046"), true));
+    }
+
     internal static void SaveShortcut(string launcher, string shortcut)
     {
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
-        dynamic link = shell.CreateShortcut(shortcut);
-        link.TargetPath = launcher;
-        link.Arguments = "--open";
-        link.WorkingDirectory = Path.GetDirectoryName(launcher);
-        link.IconLocation = launcher + ",0";
-        link.Save();
+        string staged = Path.Combine(Path.GetDirectoryName(shortcut), ".lanlink-" + Guid.NewGuid().ToString("N") + ".lnk");
+        var link = NewShellLink();
+        try
+        {
+            link.SetPath(launcher);
+            link.SetArguments("--open");
+            link.SetWorkingDirectory(Path.GetDirectoryName(launcher));
+            link.SetIconLocation(launcher, 0);
+            ((IPersistFile)link).Save(staged, true);
+            if (File.Exists(shortcut)) File.Replace(staged, shortcut, null);
+            else File.Move(staged, shortcut);
+        }
+        finally
+        {
+            Marshal.FinalReleaseComObject(link);
+            File.Delete(staged);
+        }
     }
 
     // Same recovery contract as Launch.ps1. The caller holds update.lock.
