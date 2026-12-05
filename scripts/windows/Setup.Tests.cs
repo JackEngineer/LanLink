@@ -58,7 +58,11 @@ internal static class SetupTests
         Require(File.Exists(launcher), "Missing native launcher");
         if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
         string path = Path.Combine(sandbox, "LANLink.lnk");
-        Setup.SaveShortcut(launcher, path);
+        try { Setup.SaveShortcut(launcher, path); }
+        catch (Exception ex)
+        {
+            throw new IOException("Could not save test Start Menu link: " + path + " -> " + launcher, ex);
+        }
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
         dynamic link = shell.CreateShortcut(path);
         Require(string.Equals((string)link.TargetPath, launcher, StringComparison.OrdinalIgnoreCase)
@@ -160,6 +164,7 @@ internal static class SetupTests
         }
     }
 
+    [STAThread]
     public static void Main(string[] args)
     {
         Require(args.Length <= 2, "Expected optional package directory and installation directory");
@@ -184,6 +189,10 @@ internal static class SetupTests
             foreach (string name in new[] { "lanlink-agent.exe", "LANLink-Setup.exe", "Launch.ps1",
                 "Uninstall.ps1", "Install.ps1", "lanlink.ico" })
                 File.WriteAllText(Path.Combine(source, name), name);
+            // WScript.Shell must receive a real Windows executable, not a text file
+            // with an .exe suffix. The extracted ZIP test already uses the shipped setup.
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                File.Copy(typeof(SetupTests).Assembly.Location, Path.Combine(source, "LANLink-Setup.exe"), true);
             File.WriteAllText(Path.Combine(source, "unrelated.txt"), "ignore");
             // A Windows Explorer preview can extract just the clicked executable.
             try { Setup.InstallFresh(source, install, delegate {}); throw new Exception("Accepted incomplete ZIP"); }
