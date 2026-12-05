@@ -3,6 +3,7 @@ use lanlink_protocol::*;
 use lanlink_store::Store;
 use std::{
     collections::{HashMap, HashSet},
+    net::SocketAddr,
     path::PathBuf,
     sync::Arc,
 };
@@ -39,6 +40,7 @@ pub struct State {
     pub origin: String,
     pub host: String,
     pub observations: RwLock<HashMap<String, Observation>>,
+    pub manual_peers: RwLock<HashMap<String, Observation>>,
     pub pairings: Mutex<HashMap<String, PairAttempt>>,
     pub active: Mutex<HashMap<String, Active>>,
     pub gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -83,6 +85,31 @@ impl State {
         );
         Ok(trust)
     }
+    pub async fn endpoints(&self, id: &str, reconnect: bool) -> Vec<SocketAddr> {
+        let manual = self.manual_peers.read().await.get(id).cloned();
+        let discovered = self.observations.read().await.get(id).cloned();
+        let sources = if manual.as_ref().is_some_and(crate::manual::fresh) {
+            [manual, discovered]
+        } else {
+            [discovered, manual.filter(|_| reconnect)]
+        };
+
+        let mut endpoints = Vec::new();
+        for source in sources.into_iter().flatten() {
+            for ip in source
+                .peer
+                .addresses
+                .iter()
+                .filter_map(|ip| ip.parse().ok())
+            {
+                let address = SocketAddr::new(ip, source.peer.port);
+                if !endpoints.contains(&address) {
+                    endpoints.push(address);
+                }
+            }
+        }
+        endpoints
+    }
     pub async fn peers(&self) -> Result<Vec<Peer>> {
         let active = self.active.lock().await.clone();
         let mut peers: HashMap<String, Peer> = self
@@ -106,6 +133,17 @@ impl State {
             });
             p.paired = !t.revoked;
             p.online |= active.contains_key(&p.device.id);
+        }
+        for (id, hint) in self.manual_peers.read().await.iter() {
+            if crate::manual::fresh(hint) {
+                let p = peers.entry(id.clone()).or_insert_with(|| hint.peer.clone());
+                if p.addresses.is_empty() {
+                    p.addresses.clone_from(&hint.peer.addresses);
+                    p.port = hint.peer.port;
+                    // An already paired peer is online only while connected or discovered.
+                    p.online |= !p.paired;
+                }
+            }
         }
         let mut peers: Vec<_> = peers.into_values().collect();
         peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
@@ -256,6 +294,7 @@ pub async fn test_state(root: &std::path::Path) -> Result<State> {
         origin: "http://127.0.0.1:1".into(),
         host: "127.0.0.1:1".into(),
         observations: RwLock::new(HashMap::new()),
+        manual_peers: RwLock::new(HashMap::new()),
         pairings: Mutex::new(HashMap::new()),
         active: Mutex::new(HashMap::new()),
         gates: Mutex::new(HashMap::new()),

@@ -191,6 +191,13 @@ export const api = {
   device: () => request<Device>('/device'),
   rename: (name: string) => mutate<Device>('PATCH', '/device', { name }),
   peers: () => request<Peer[]>('/devices'),
+  connectionAddresses: async (signal?: AbortSignal) =>
+    request<{ addresses: string[] }>('/connection-addresses', {
+      headers: { [tokenHeader]: await sessionToken(signal) },
+      signal,
+    }),
+  connect: (address: string) =>
+    mutate<{ peer_id: string }>('POST', '/connections', { address }),
   pair: (id: string) =>
     mutate<{ id: string }>('POST', `/devices/${pathId(id)}/pair`),
   revoke: (id: string) => mutate<Ok>('DELETE', `/devices/${pathId(id)}/pair`),

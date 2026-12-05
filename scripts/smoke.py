@@ -410,6 +410,36 @@ def message_with_ack(sender, recipient, message_id, body):
     return outgoing, incoming
 
 
+def check_manual_connection(left, right, log):
+    require(not left.get("/devices") and not right.get("/devices"),
+            "An isolated Agent already has a peer before manual connection")
+    right.request("GET", "/connection-addresses", denied={401, 403})
+    addresses = right.request("GET", "/connection-addresses",
+                              headers={"X-LANLink-Token": right.token})["addresses"]
+    require(addresses, "Manual connection smoke needs a private LAN IPv4 interface")
+    address = addresses[0]
+    require(all(int(endpoint.rsplit(":", 1)[1]) != right.tcp_port for endpoint in addresses),
+            "B did not report its actual fallback TCP port")
+    target = {"address": address}
+    left.request("POST", "/connections", payload=target, headers={"X-LANLink-Token": ""}, denied={401, 403})
+    found = left.request("POST", "/connections", payload=target)
+    require(found["peer_id"] == right.id, "Manual address resolved to the wrong device")
+    deny_message(left, right, "Must reject before manual pairing")
+    pair(left, right, right_discovers_left=False)
+    send_and_ack(left, right, "手动连接后的第一条消息")
+    send_and_ack(right, left, "收到，可以双向通信")
+    log("PASS manual connection on the fallback port, bilateral approval and durable messages")
+
+    restart(left)
+    left.request("POST", "/connections", payload=target)
+    send_and_ack(left, right, "已配对设备再次连接")
+    require(not left.get("/pairings") and not right.get("/pairings"),
+            "Trusted manual reconnection unexpectedly requested pairing")
+    left.change("DELETE", f"/devices/{right.id}/pair")
+    deny_message(left, right, "Must reject after revocation")
+    log("PASS manual reconnect with persistent trust and rejection after revoke")
+
+
 def send_and_ack(sender, recipient, body):
     created = sender.request("POST", "/messages", payload={"peer_id": recipient.id, "body": body})
     return message_with_ack(sender, recipient, created["id"], body)
@@ -517,11 +547,17 @@ def interrupt_and_resume(sender, receiver, receiver_transfer_id, size, timeout):
 def run(args, run_dir, log):
     left_http, left_tcp, right_http, right_tcp = ports(4)
     left = Agent("A", args, run_dir, left_http, left_tcp)
-    right = Agent("B", args, run_dir, right_http, right_tcp)
+    right = Agent("B", args, run_dir, right_http, left_tcp if args.manual_connect else right_tcp)
+    if args.manual_connect:
+        left.argv.append("--no-mdns")
+        right.argv.append("--no-mdns")
     try:
         left.start()
         right.start()
         require(left.id != right.id, "Fresh Agents share a device identity")
+        if args.manual_connect:
+            check_manual_connection(left, right, log)
+            return
         if args.discovery_lease:
             check_discovery_lease(left, right, log)
             return
@@ -694,7 +730,10 @@ def parse_args():
     parser.add_argument("--file-mib", type=int, default=10, help="Size of the accepted transfer in MiB")
     parser.add_argument("--resume-mib", type=int, default=64,
                         help="Size of the interrupted transfer in MiB. Use 1024 for 1 GiB, or 0 to skip.")
-    parser.add_argument("--discovery-lease", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--manual-connect", action="store_true",
+                      help="Test address-based pairing, delivery and reconnect with mDNS disabled")
+    mode.add_argument("--discovery-lease", action="store_true",
                         help="Run only the mDNS silence, goodbye, and restart checks (POSIX only)")
     args = parser.parse_args()
     args.agent = args.agent.resolve()

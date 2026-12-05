@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { api } from './api'
 import { Chat, PairPeer, StartChat } from './chat'
 import { DeviceIcon, InlineError, Modal } from './components'
+import { ConnectDeviceDialog } from './connect-device'
 import { PairingDialog, PairingRequests, Sidebar } from './devices'
 import { platformName, type Peer } from './lanlink'
 import { MobileTransferDialog } from './mobile-transfer'
@@ -43,6 +44,7 @@ export function App() {
     view === 'chat' && Boolean(peer?.paired),
   )
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [connectOpen, setConnectOpen] = useState(false)
   const [revokePeerId, setRevokePeerId] = useState<string | null>(null)
   const agentAvailable = health.isSuccess
   const appUpdate = useAppUpdate(
@@ -96,6 +98,7 @@ export function App() {
         agentAvailable={agentAvailable}
         peersLoading={devices.isPending}
         incomingCount={incomingCount}
+        onConnect={() => setConnectOpen(true)}
       />
       <main className="main">
         <header className="main-header">
@@ -174,7 +177,10 @@ export function App() {
             <InlineError error={pairings.error} />
           </div>
         )}
-        <PairingRequests pairings={activePairings} />
+        <PairingRequests
+          pairings={activePairings}
+          onSelect={(pairing) => setPairingId(pairing.id)}
+        />
         {view === 'transfers' && (
           <Transfers
             records={transfers.data ?? []}
@@ -219,6 +225,13 @@ export function App() {
             <StartChat />
           ))}
       </main>
+      {connectOpen && (
+        <ConnectDeviceDialog
+          agentAvailable={agentAvailable}
+          pairings={activePairings}
+          onClose={() => setConnectOpen(false)}
+        />
+      )}
       {mobileOpen && (
         <MobileTransferDialog onClose={() => setMobileOpen(false)} />
       )}

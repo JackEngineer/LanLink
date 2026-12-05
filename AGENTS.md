@@ -1,6 +1,6 @@
 # LANLink 仓库协作指南
 
-LANLink 面向 macOS 和 Windows。桌面设备运行 Rust Agent，通过本机浏览器收发消息和文件。手机和平板通过局域网扫码传文件。应用运行时应保持离线可用。
+LANLink 面向 macOS 和 Windows。桌面设备运行 Rust Agent，用户在 LANLink 窗口中收发消息和文件。手机和平板通过局域网扫码传文件。应用运行时应保持离线可用。
 
 ## 代码入口
 

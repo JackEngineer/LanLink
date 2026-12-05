@@ -512,6 +512,44 @@ button:disabled {
   font-size: 12px;
 }
 
+.connection-addresses {
+  margin-block: 18px 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--canvas);
+}
+
+.connection-addresses h3 {
+  font-weight: 620;
+}
+
+.connection-addresses li,
+.connection-addresses p {
+  margin-top: 6px;
+}
+
+.connection-addresses .local-address {
+  width: 100%;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+}
+
+.connection-addresses p,
+.connection-help {
+  color: var(--muted);
+}
+
+.connection-help summary {
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.connection-help ul {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0 18px;
+  list-style: disc;
+}
+
 .security-code {
   padding: 20px 10px;
   margin: 16px 0 12px;

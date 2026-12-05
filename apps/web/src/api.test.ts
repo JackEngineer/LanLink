@@ -50,6 +50,49 @@ const busyUpload = {
 }
 
 describe('local Agent requests', () => {
+  it('reads complete LAN addresses from the authenticated local service', async () => {
+    const addresses = { addresses: ['192.168.1.12:42424'] }
+    const fetchMock = mockFetch(
+      Response.json({ token: 'launch-token' }),
+      Response.json(addresses),
+    )
+
+    await expect(api.connectionAddresses()).resolves.toEqual(addresses)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/connection-addresses',
+      expect.objectContaining({
+        mode: 'same-origin',
+        headers: { 'X-LANLink-Token': 'launch-token' },
+      }),
+    )
+  })
+
+  it('sends the exact remote endpoint to the local service without confirming any pairing', async () => {
+    const address = '192.168.1.77:43210'
+    const fetchMock = mockFetch(
+      Response.json({ token: 'launch-token' }),
+      Response.json({ peer_id: 'remote' }),
+    )
+
+    await expect(api.connect(address)).resolves.toMatchObject({
+      peer_id: 'remote',
+    })
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/connections',
+      expect.objectContaining({
+        method: 'POST',
+        headers: new Headers({
+          'X-LANLink-Token': 'launch-token',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({ address }),
+      }),
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('authenticates the desktop mobile snapshot before requesting its private URL', async () => {
     const state = { addresses: ['192.168.1.2'], session: null }
     const fetchMock = mockFetch(

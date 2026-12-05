@@ -226,15 +226,8 @@ struct DesktopView {
 }
 
 fn addresses() -> io::Result<Vec<Ipv4Addr>> {
-    let mut addresses: Vec<_> = if_addrs::get_if_addrs()?
-        .into_iter()
-        .filter_map(|interface| match interface.ip() {
-            std::net::IpAddr::V4(ip) if ip.is_private() => Some(ip),
-            _ => None,
-        })
-        .collect();
-    addresses.sort_unstable();
-    addresses.dedup();
+    let mut addresses = crate::manual::interface_addresses()?;
+    addresses.retain(Ipv4Addr::is_private);
     Ok(addresses)
 }
 

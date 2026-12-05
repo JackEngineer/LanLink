@@ -2,17 +2,17 @@
 
 ## 下载正式版
 
-从 [LANLink 官网 v0.2.1](https://lanlink.heyyami.com/#download) 选择与你的电脑匹配的安装包。
+从 [LANLink 官网 v0.2.2](https://lanlink.heyyami.com/#download) 选择与你的电脑匹配的安装包。
 
 | 平台                        | 下载包                                                                                                                                                                                   |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Apple Silicon Mac（M 系列） | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.1/LANLink-0.2.1-aarch64-apple-darwin.zip) 或 [PKG](https://lanlink.heyyami.com/downloads/v0.2.1/LANLink-0.2.1-aarch64-apple-darwin.pkg) |
-| Intel Mac                   | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.1/LANLink-0.2.1-x86_64-apple-darwin.zip)                                                                                                |
-| Windows x64                 | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.1/LANLink-0.2.1-x86_64-pc-windows-msvc.zip)                                                                                             |
+| Apple Silicon Mac（M 系列） | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.2/LANLink-0.2.2-aarch64-apple-darwin.zip) 或 [PKG](https://lanlink.heyyami.com/downloads/v0.2.2/LANLink-0.2.2-aarch64-apple-darwin.pkg) |
+| Intel Mac                   | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.2/LANLink-0.2.2-x86_64-apple-darwin.zip)                                                                                                |
+| Windows x64                 | [ZIP](https://lanlink.heyyami.com/downloads/v0.2.2/LANLink-0.2.2-x86_64-pc-windows-msvc.zip)                                                                                             |
 
 在 Mac 上可通过苹果菜单中的「关于本机」确认芯片或处理器型号。Apple Silicon 的 ZIP 和 PKG 两种格式任选其一。
 
-安装包校验值见 [SHA256SUMS](https://lanlink.heyyami.com/downloads/v0.2.1/SHA256SUMS)。Intel Mac 版已通过 CI 构建与测试。实机结果见[一键升级验收](acceptance.md#v020-一键升级实机验收)。
+安装包校验值见 [SHA256SUMS](https://lanlink.heyyami.com/downloads/v0.2.2/SHA256SUMS)。Intel Mac 版已通过 CI 构建与测试。实机结果见[一键升级验收](acceptance.md#v020-一键升级实机验收)。
 
 ## 让 AI 助手协助安装
 
@@ -35,6 +35,12 @@
 执行 `bash /Applications/LANLink.app/Contents/Resources/uninstall.sh` 关闭登录启动，脚本会停止该安装路径的 Agent。随后手动将应用移到废纸篓。卸载脚本保留本地历史和文件。默认数据目录为 `~/Library/Application Support/dev.LANLink.LANLink`，Agent 日志在其 `logs` 子目录，启动器日志在 `~/Library/Logs/LANLink/launcher.log`。
 
 ## Windows
+
+**v0.2.2 及更新版。** 将 ZIP 全部解压，双击 `LANLink-Setup.exe`。安装完成后会打开 LANLink 聊天窗口，以后可从开始菜单再次打开。已有浏览器版时，按安装器提示升级，原有配对、消息和接收文件会保留。关闭窗口后，后台仍可接收消息和文件。
+
+Windows 聊天窗口需要 Microsoft Edge WebView2 运行时。如果启动时提示缺少此组件，请安装[微软提供的 WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/)，再从开始菜单打开 LANLink。
+
+**旧版 v0.2.1。** 旧版只有脚本安装步骤。
 
 1. 解压 x64 ZIP 到临时目录。
 2. 在 PowerShell 中运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1`。
@@ -74,6 +80,8 @@ Windows 默认数据目录为 `%LOCALAPPDATA%\LANLink\LANLink\data`。Agent 日�
 「手机互传」中会列出已记住的浏览器。点击「忘记」会撤销其授权，并断开该浏览器的当前互传会话。下次扫码需要重新确认。更换浏览器、使用无痕窗口、清除网站数据，或电脑的局域网 IP 改变后，也可能需要重新确认。
 
 ## 排查连接
+
+使用 v0.2.2 或更新版时，如果「附近设备」没有对方，双方都可以打开「通过地址连接」。请对方读出「本机地址」，在自己的「对方的连接地址」中输入完整地址并点击「查找设备」。找到后选择「发起配对」，两台电脑分别核对安全码并确认。已配对设备会使用原来的身份重连。多网卡电脑应选两台设备能互访的地址，保留冒号后的端口。
 
 确认设备在同一个局域网，电脑上的 Agent 正在运行，防火墙允许专用网络访问，且路由器未启用客户端隔离。电脑管理页面始终使用本机 `127.0.0.1`。扫码连接使用会话临时生成的地址和端口。设备异常断电或被强制结束时，发现记录可能保留到 mDNS 的 120 秒 TTL 到期；正常退出会主动发送离线通知。
 

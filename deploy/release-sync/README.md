@@ -25,6 +25,26 @@
 
 新目录继承所有历史下载路径。历史包优先使用硬链接，系统拒绝时复制文件。历史文件应保持只读，手动官网部署也须保留全部版本下载目录。首次同步到新版时会生成 `/release.json`，并与新版首页及安装包一起切换。切换后检查公网首页、版本索引、校验清单和安装包 HTTP 大小。公网检查失败会记日志，下一次运行复查当前版本。已开始分发的直链继续保留。
 
+## macOS 正式版签名与公证
+
+官网 v0.2.1 的 macOS 包使用 ad-hoc 签名。曾有 Mac mini 从官网下载 v0.2.0 后被 Gatekeeper 拦截。当前标签工作流在打包时只传入版本号，随后用 Sigstore 证明安装包的构建来源。它没有配置 Apple Developer ID 签名或 Apple 公证。[安装说明](../../docs/install.md#macos) · [历史首开记录](../../docs/website-acceptance.md#mac-mini-保留数据卸载后重装) · [标签工作流](../../.github/workflows/release.yml)
+
+**构建手工候选。** 在获准使用 Apple 分发凭证的 Mac 上，准备 Node.js 24、npm 依赖、Rust 目标和 Xcode 命令行工具。操作者需有权使用钥匙串中的 Developer ID Application 和 Developer ID Installer 两个签名身份及私钥，并已为 `notarytool` 配置获准使用的钥匙串描述文件。将下面的示例名称替换为实际名称。命令会把候选应用和安装包提交给 Apple，运行前确认已获准提交。私钥和密码留在钥匙串。
+
+```sh
+LANLINK_MAC_REQUIRE_NOTARIZATION=1 \
+LANLINK_MAC_APP_IDENTITY='Developer ID Application: 示例组织 (TEAMID)' \
+LANLINK_MAC_INSTALLER_IDENTITY='Developer ID Installer: 示例组织 (TEAMID)' \
+LANLINK_MAC_NOTARY_PROFILE='示例钥匙串描述文件名' \
+  bash scripts/macos/package.sh aarch64-apple-darwin
+```
+
+Intel 候选使用目标 `x86_64-apple-darwin`。预览候选另设 `LANLINK_RELEASE_VERSION` 为完整预览版本（例如 `0.2.1-preview.1`），产物文件名使用基础版本。脚本依次签署 Agent、桌面窗口和应用，请求应用公证，收到 `Accepted` 后装订并验证票据，再构建签名 PKG 并重复公证及票据验证。应用和 PKG 都要通过对应的 `spctl --assess`。脚本成功退出后，从本次输出的 `dist/macos-<target>/` 取 PKG，从 `dist/` 取 ZIP，保存构建提交、架构和两个文件的 SHA-256。[打包脚本](../../scripts/macos/package.sh)
+
+**验收首次打开。** 使用默认安全策略的干净 Mac，从浏览器下载候选原件，保留下载隔离标记并核对摘要。Apple Silicon 的 ZIP 和 PKG 分别安装并首次打开，Intel ZIP 使用 Intel Mac 验收。记录 macOS 版本、机器架构、安装包摘要、Gatekeeper 提示，以及能否在 LANLink 中与另一台设备配对并发出首条消息。出现拦截就记录原始提示并停止该用例。运行 `python3 -B scripts/macos/test_package.py -v` 可以复核打包分支和失败退出行为；其中 Apple 服务使用模拟响应，原生启动器测试只在 macOS 执行。
+
+**接入正式发布。** 手工候选仅用于验收。若决定让官网分发已公证的版本，需要另行授权在托管的 macOS runner 上使用 Apple 凭证、修改并审核标签工作流，并由服务器管理员更新审核副本。正式 Release 仍使用同一次经审核的标签构建生成的六个原始文件。发布后按上面的首开流程再次验收官网下载件。[Apple 公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
 ## 在现有 Ubuntu 部署一次
 
 要求 Python 3.10+、支持上述验证参数的 GitHub CLI（已验证 `gh 2.97.0`，包括 `--source-ref`、`--source-digest`、`--signer-digest`、`--deny-self-hosted-runners`、`--custom-trusted-root`）。按 [GitHub CLI 官方安装说明](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) 验证并安装 `/usr/bin/gh`；不能使用同步账号可替换的二进制或包装脚本。CLI、信任配置及其全部父目录必须为 root 所有、不可由组或其他用户写入，配置文件不允许符号链接。

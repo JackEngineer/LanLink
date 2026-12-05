@@ -1,9 +1,17 @@
-#[cfg(not(target_os = "macos"))]
-compile_error!("The optional desktop shell currently supports macOS only.");
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+compile_error!("The desktop shell supports macOS and Windows.");
+
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "macos")]
 use objc2::{AnyThread, MainThreadMarker};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSImage, NSScreen};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
+#[cfg(target_os = "macos")]
 use tao::{
     dpi::LogicalSize,
     event::{Event, StartCause, WindowEvent},
@@ -11,6 +19,7 @@ use tao::{
     platform::macos::{ActivationPolicy, EventLoopExtMacOS},
     window::WindowBuilder,
 };
+#[cfg(target_os = "macos")]
 use wry::{NewWindowResponse, WebViewBuilder};
 
 const WORKBENCH_URL: &str = "http://127.0.0.1:38761/";
@@ -28,6 +37,7 @@ fn window_dimensions(visible: (f64, f64)) -> ((f64, f64), (f64, f64)) {
     (initial, minimum)
 }
 
+#[cfg(target_os = "macos")]
 fn workbench_icon() -> Option<objc2::rc::Retained<NSImage>> {
     let executable = std::env::current_exe().ok()?;
     let icon = executable
@@ -37,6 +47,15 @@ fn workbench_icon() -> Option<objc2::rc::Retained<NSImage>> {
     NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(icon.to_str()?))
 }
 
+#[cfg(target_os = "windows")]
+fn main() {
+    if let Err(error) = windows::run() {
+        windows::show_startup_error(error.as_ref());
+        std::process::exit(1);
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut events = EventLoop::new();
     events.set_activation_policy(ActivationPolicy::Regular);

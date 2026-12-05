@@ -1,6 +1,6 @@
 use crate::{
     files::{self, UploadGuard},
-    mobile, network,
+    manual, mobile, network,
     state::State as App,
     updates, upgrade,
 };
@@ -59,6 +59,11 @@ pub fn router(state: Arc<App>, web_dir: std::path::PathBuf, updater: upgrade::Up
         .route("/api/v1/session", get(session))
         .route("/api/v1/device", get(device).patch(rename))
         .route("/api/v1/devices", get(peers))
+        .route("/api/v1/connection-addresses", get(connection_addresses))
+        .route(
+            "/api/v1/connections",
+            post(connect).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/api/v1/devices/{id}/pair", post(pair).delete(revoke))
         .route("/api/v1/pairings", get(pairings))
         .route("/api/v1/pairings/{id}/confirm", post(confirm))
@@ -153,6 +158,11 @@ async fn protect(State(state): State<Arc<App>>, request: Request, next: Next) ->
     {
         return deny();
     }
+    if request.uri().path() == "/api/v1/connection-addresses"
+        && headers.get("x-lanlink-token").and_then(|v| v.to_str().ok()) != Some(&state.token)
+    {
+        return deny();
+    }
     if !matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -207,6 +217,23 @@ async fn rename(State(s): State<Arc<App>>, Json(input): Json<Rename>) -> Api<Dev
 async fn peers(State(s): State<Arc<App>>) -> Api<Vec<Peer>> {
     Ok(Json(s.peers().await?))
 }
+async fn connection_addresses(State(s): State<Arc<App>>) -> Api<Value> {
+    let addresses: Vec<_> = manual::interface_addresses()
+        .context("无法读取本机的局域网地址，请检查网络连接。")?
+        .into_iter()
+        .map(|ip| std::net::SocketAddrV4::new(ip, s.tcp_port).to_string())
+        .collect();
+    Ok(Json(json!({"addresses":addresses})))
+}
+#[derive(Deserialize)]
+struct Connect {
+    address: String,
+}
+async fn connect(State(s): State<Arc<App>>, Json(input): Json<Connect>) -> Api<Value> {
+    let address = manual::parse_endpoint(&input.address)?;
+    let id = manual::find(&s, address).await?;
+    Ok(Json(json!({"peer_id":id})))
+}
 async fn pair(State(s): State<Arc<App>>, Path(id): Path<String>) -> Api<Value> {
     ensure!(valid_id(&id), "invalid device ID");
     ensure!(
@@ -214,7 +241,7 @@ async fn pair(State(s): State<Arc<App>>, Path(id): Path<String>) -> Api<Value> {
         "device is already connected"
     );
     ensure!(
-        s.observations.read().await.contains_key(&id),
+        !s.endpoints(&id, false).await.is_empty(),
         "device address is unavailable"
     );
     ensure!(
@@ -511,6 +538,72 @@ mod tests {
     use super::*;
     use axum::{body::to_bytes, extract::FromRequest};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn manual_connection_routes_require_local_authorization() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = Arc::new(crate::state::test_state(root.path()).await?);
+        let app = router(
+            state.clone(),
+            root.path().to_owned(),
+            upgrade::Updater::new(root.path(), root.path(), 0),
+        );
+        let request = |method, path: &'static str, origin: &str, token: &str| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, &state.host)
+                .header(header::ORIGIN, origin)
+                .header("x-lanlink-token", token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"address":"8.8.8.8:38762"}"#))
+                .unwrap()
+        };
+        for (method, path) in [
+            ("GET", "/api/v1/connection-addresses"),
+            ("POST", "/api/v1/connections"),
+        ] {
+            for (origin, token) in [
+                (&*state.origin, ""),
+                ("https://other.invalid", &*state.token),
+            ] {
+                assert_eq!(
+                    app.clone()
+                        .oneshot(request(method, path, origin, token))
+                        .await?
+                        .status(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+        }
+        let result = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/connection-addresses",
+                &state.origin,
+                &state.token,
+            ))
+            .await?;
+        assert_eq!(result.status(), StatusCode::OK);
+        let result = app
+            .oneshot(request(
+                "POST",
+                "/api/v1/connections",
+                &state.origin,
+                &state.token,
+            ))
+            .await?;
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(result.into_body(), 1024).await?;
+        assert!(
+            serde_json::from_slice::<Value>(&body)?["error"]
+                .as_str()
+                .unwrap()
+                .contains("IPv4")
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn previous_download_urls_serve_historical_files_after_restart() -> anyhow::Result<()> {

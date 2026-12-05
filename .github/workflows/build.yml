@@ -47,7 +47,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: bash scripts/macos/package.sh ${{ matrix.target }}
       - if: runner.os == 'Windows'
-        run: ./scripts/windows/package.ps1
+        run: ./scripts/windows/package.ps1 -TestMessaging
       - uses: actions/upload-artifact@v4
         with:
           name: LANLink-${{ matrix.target }}

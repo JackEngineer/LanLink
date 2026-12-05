@@ -1,9 +1,11 @@
 param([switch]$BackgroundOnly)
 $ErrorActionPreference = "Stop"
-$current = Join-Path $PSScriptRoot "current"
-$previous = Join-Path $PSScriptRoot ".previous"
+$install = $PSScriptRoot
+if ((Split-Path $PSScriptRoot -Leaf) -eq 'current') { $install = Split-Path $PSScriptRoot -Parent }
+$current = Join-Path $install "current"
+$previous = Join-Path $install ".previous"
 if (-not (Test-Path $current) -and -not (Test-Path $previous)) {
-  $current = $PSScriptRoot
+  $current = $install
 }
 $binary = Join-Path $current "lanlink-agent.exe"
 $data = Join-Path $env:LOCALAPPDATA "LANLink/LANLink/data"
@@ -16,7 +18,7 @@ if (-not $existing -and (Test-Path $previous -PathType Container)) {
     try { $lock.Lock(0, 1) } catch [IO.IOException] { exit 0 }
     if ((Test-Path $previous -PathType Container) -and -not (Test-Path (Join-Path $previous ".committed"))) {
       if (Test-Path $current) {
-        $rejected = Join-Path $PSScriptRoot (".rejected-" + [Guid]::NewGuid().ToString("N"))
+        $rejected = Join-Path $install (".rejected-" + [Guid]::NewGuid().ToString("N"))
         [IO.Directory]::Move($current, $rejected)
       }
       [IO.Directory]::Move($previous, $current)
@@ -25,6 +27,10 @@ if (-not $existing -and (Test-Path $previous -PathType Container)) {
   } finally {
     $lock.Dispose()
   }
+}
+if (-not $BackgroundOnly -and (Test-Path -LiteralPath (Join-Path $current 'LANLink-Setup.exe') -PathType Leaf)) {
+  Start-Process -FilePath (Join-Path $current 'LANLink-Setup.exe') -ArgumentList '--open'
+  return
 }
 if (-not $existing) {
   Start-Process -FilePath $binary -ArgumentList @("--web-dir", "`"$current/web`"") -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logs "launcher.stdout.log") -RedirectStandardError (Join-Path $logs "launcher.stderr.log")

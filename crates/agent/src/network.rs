@@ -50,26 +50,15 @@ pub async fn dial(
             .clone()
             .try_acquire_owned()
             .context("too many connection handshakes")?;
-        let observation = state
-            .observations
-            .read()
-            .await
-            .get(&peer)
-            .cloned()
-            .context("device address is unavailable")?;
+        let endpoints = state.endpoints(&peer, !pairing).await;
+        ensure!(!endpoints.is_empty(), "device address is unavailable");
         let mut last = None;
-        for address in &observation.peer.addresses {
-            let address: std::net::IpAddr = address.parse()?;
+        for address in endpoints {
             ensure!(
-                local_ip(address),
+                local_ip(address.ip()),
                 "only local network addresses are allowed"
             );
-            match timeout(
-                Duration::from_secs(3),
-                TcpStream::connect((address, observation.peer.port)),
-            )
-            .await
-            {
+            match timeout(Duration::from_secs(3), TcpStream::connect(address)).await {
                 Ok(Ok(socket)) => {
                     return session(
                         state.clone(),
@@ -103,6 +92,7 @@ pub fn start_reconnect(state: Arc<State>) {
             let Ok(trusts) = state.store.trusts().await else {
                 continue;
             };
+            crate::manual::expire_unpaired(&state, &trusts).await;
             for trust in trusts {
                 let id = trust.device.id;
                 if state.denied.lock().await.contains(&id)
@@ -112,7 +102,7 @@ pub fn start_reconnect(state: Arc<State>) {
                 {
                     continue;
                 }
-                if !state.observations.read().await.contains_key(&id) {
+                if state.endpoints(&id, true).await.is_empty() {
                     continue;
                 }
                 let cloned = state.clone();
@@ -297,6 +287,24 @@ async fn pair(
     }
     result
 }
+pub async fn exchange_hello(conn: &mut Connection, local: &Device) -> Result<Device> {
+    conn.control(Control::Hello {
+        device: local.clone(),
+    })
+    .await?;
+    let device = match timeout(Duration::from_secs(5), conn.recv_control()).await?? {
+        Control::Hello { device } => device,
+        _ => bail!("missing device metadata"),
+    };
+    ensure!(
+        device.id == device_id(&conn.remote_key)
+            && !device.name.trim().is_empty()
+            && device.name.chars().count() <= 80
+            && device.platform.len() <= 32,
+        "invalid device metadata"
+    );
+    Ok(device)
+}
 async fn session(
     state: Arc<State>,
     socket: TcpStream,
@@ -320,21 +328,7 @@ async fn session(
             "discovered identity does not match Noise key"
         );
     }
-    conn.control(Control::Hello {
-        device: local.clone(),
-    })
-    .await?;
-    let device = match timeout(Duration::from_secs(5), conn.recv_control()).await?? {
-        Control::Hello { device } => device,
-        _ => bail!("missing device metadata"),
-    };
-    ensure!(
-        device.id == peer_id
-            && !device.name.trim().is_empty()
-            && device.name.chars().count() <= 80
-            && device.platform.len() <= 32,
-        "invalid device metadata"
-    );
+    let device = exchange_hello(&mut conn, &local).await?;
     if conn.pairing {
         pair(&state, &mut conn, &device, initiator, attempt).await?;
     } else {
