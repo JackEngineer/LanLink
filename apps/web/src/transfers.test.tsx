@@ -62,7 +62,7 @@ it('shows only the selected device records with the existing actions', () => {
   expect(html).toContain('progress.txt 传输进度')
   expect(html).toContain('50%')
   expect(html).toContain('在文件夹中显示 done.txt')
-  expect(html).toContain('下载 done.txt')
+  expect(html).not.toContain('下载 done.txt')
   expect(html).not.toContain('other.txt')
 })
 

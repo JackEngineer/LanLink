@@ -135,6 +135,9 @@ export function Chat({
   const inputFile = useRef<HTMLInputElement>(null)
   const inputMessage = useRef<HTMLTextAreaElement>(null)
   const scrollArea = useRef<HTMLDivElement>(null)
+  const textScroll = useRef<HTMLDivElement>(null)
+  const followText = useRef(true)
+  const [textOpen, setTextOpen] = useState(false)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [fileError, setFileError] = useState<Error | null>(null)
@@ -144,6 +147,7 @@ export function Chat({
       .map((item) => item.id)
       .join(','),
   )
+  const previousUploadIds = useRef(uploadIds)
   const fileActivity = transfers
     .filter((transfer) => transfer.peer_id === peer.id)
     .map((transfer) => `${transfer.id}:${transfer.status === 'offered'}`)
@@ -159,6 +163,8 @@ export function Chat({
   const send = useMutation({
     mutationFn: (body: string) => api.send(peer.id, body),
     onSuccess: (message, body) => {
+      followText.current = true
+      setTextOpen(true)
       if (useUi.getState().drafts[peer.id]?.trim() === body)
         updateDraft(peer.id, '')
       client.setQueryData<Message[]>(
@@ -173,8 +179,24 @@ export function Chat({
   })
 
   useLayoutEffect(() => {
-    if (scrollArea.current) scrollArea.current.scrollTop = 0
-  }, [fileActivity, uploadIds])
+    if (scrollArea.current && scrollArea.current.scrollTop < 48)
+      scrollArea.current.scrollTop = 0
+  }, [fileActivity])
+
+  useLayoutEffect(() => {
+    const previous = new Set(previousUploadIds.current.split(','))
+    if (
+      scrollArea.current &&
+      uploadIds.split(',').some((id) => id && !previous.has(id))
+    )
+      scrollArea.current.scrollTop = 0
+    previousUploadIds.current = uploadIds
+  }, [uploadIds])
+
+  useLayoutEffect(() => {
+    if (textOpen && followText.current && textScroll.current)
+      textScroll.current.scrollTop = textScroll.current.scrollHeight
+  }, [textOpen, messages])
 
   function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -263,11 +285,27 @@ export function Chat({
             <EmptyState icon={<Upload size={29} />} title="暂无文件" />
           )}
       </div>
+      <InlineError error={messagesError} />
       {(sorted.length > 0 || messagesError || isLoading) && (
-        <details className="text-history">
+        <details
+          className="text-history"
+          open={textOpen}
+          onToggle={(event) => {
+            const open = event.currentTarget.open
+            if (open) followText.current = true
+            setTextOpen(open)
+          }}
+        >
           <summary>文字记录</summary>
-          <div className="text-history-scroll">
-            <InlineError error={messagesError} />
+          <div
+            className="text-history-scroll"
+            ref={textScroll}
+            onScroll={(event) => {
+              const area = event.currentTarget
+              followText.current =
+                area.scrollHeight - area.scrollTop - area.clientHeight < 48
+            }}
+          >
             {!messagesError && isLoading && (
               <p className="loading">正在读取文字记录…</p>
             )}

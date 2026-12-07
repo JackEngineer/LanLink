@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from './api'
 import { App } from './app'
-import type { Peer, Transfer } from './lanlink'
+import type { Message, Peer, Transfer } from './lanlink'
 import { useUi } from './ui-state'
 import { agentKeys } from './use-lanlink'
 
@@ -49,6 +49,7 @@ beforeEach(() => {
     pairingId: null,
     drafts: {},
     uploads: [],
+    transferFilter: 'all',
   })
   records = [record('a', 'A'), record('b', 'B'), record('c', 'C')]
   client = new QueryClient({
@@ -225,7 +226,7 @@ it('keeps focus on A when B arrives, selects among multiple sources, accepts on 
   expect(button('电脑B · 1 个待接收')).toBeDefined()
 })
 
-it('reveals the exact completed record, keeps failures on that row, and retries without losing download', async () => {
+it('reveals the exact completed record, keeps failures on that row, and retries with only the reveal action on the device page', async () => {
   records = [
     record('first', 'A', 'completed'),
     record('second', 'A', 'completed'),
@@ -241,13 +242,16 @@ it('reveals the exact completed record, keeps failures on that row, and retries 
   expect(
     button('在文件夹中显示 second.txt').closest('li')!.textContent,
   ).not.toContain('找不到')
-  expect(row.querySelector('a')?.getAttribute('href')).toBe(
-    '/api/v1/transfers/first/download',
-  )
+  expect(row.querySelector('a')).toBeNull()
   await click('在文件夹中显示 first.txt')
   expect(reveal.mock.calls).toEqual([['first'], ['first']])
   expect(row.textContent).not.toContain('找不到')
-  expect(row.querySelector('a')).not.toBeNull()
+  expect(row.querySelector('a')).toBeNull()
+  await act(async () => useUi.getState().setView('transfers'))
+  await flush()
+  expect(
+    container.querySelector('a[download="first.txt"]')?.getAttribute('href'),
+  ).toBe('/api/v1/transfers/first/download')
 })
 
 it('keeps receive and new upload actions visible with long text history, including after opening a reminder', async () => {
@@ -281,8 +285,12 @@ it('keeps receive and new upload actions visible with long text history, includi
   const files = container.querySelector<HTMLElement>('[aria-label="设备文件"]')!
   const texts = container.querySelector<HTMLElement>('.text-history-scroll')!
   await act(async () => {
-    container.querySelector<HTMLDetailsElement>('.text-history')!.open = true
+    const details =
+      container.querySelector<HTMLDetailsElement>('.text-history')!
+    details.open = true
+    details.dispatchEvent(new Event('toggle'))
   })
+  await flush()
   texts.scrollTop = 900
   files.scrollTop = 700
   await act(async () => {
@@ -298,7 +306,7 @@ it('keeps receive and new upload actions visible with long text history, includi
     client.setQueryData(agentKeys.transfers, records)
   })
   await flush()
-  expect(files.scrollTop).toBe(0)
+  expect(files.scrollTop).toBe(700)
   expect(texts.scrollTop).toBe(900)
   expect(button('接收 new.txt').closest('[aria-label="设备文件"]')).toBe(files)
   files.scrollTop = 700
@@ -314,4 +322,131 @@ it('keeps receive and new upload actions visible with long text history, includi
   expect(files.scrollTop).toBe(0)
   expect(files.textContent).toContain('new-upload.txt')
   expect(texts.scrollTop).toBe(900)
+  files.scrollTop = 700
+  await act(async () => useUi.getState().removeUpload('queuedB'))
+  expect(files.scrollTop).toBe(700)
+})
+
+it.each(['missing', 'unpaired'])(
+  'opens incoming records from the outgoing filter for a %s device',
+  async (kind) => {
+    records = [
+      record('pending', 'D'),
+      record('sent', 'A', 'completed', 'outgoing'),
+    ]
+    if (kind === 'unpaired')
+      vi.mocked(api.peers).mockResolvedValue([
+        ...peers,
+        { ...peers[0], id: 'D', name: '电脑D', paired: false },
+      ])
+    await mount()
+    await act(async () => useUi.getState().setView('transfers'))
+    await flush()
+    await click('发送')
+    expect(container.querySelector('.transfers')?.textContent).not.toContain(
+      'pending.txt',
+    )
+    await click(`${kind === 'missing' ? '设备 D' : '电脑D'} · 1 个待接收`)
+    expect(button('接收 pending.txt')).toBeDefined()
+    expect(button('接收').getAttribute('aria-pressed')).toBe('true')
+  },
+)
+
+it.each(['macos', 'windows', 'linux'])(
+  'offers one completed-file action on %s',
+  async (platform) => {
+    records = [record('received', 'A', 'completed')]
+    vi.mocked(api.device).mockResolvedValue({
+      id: 'local',
+      name: '本机',
+      platform,
+    })
+    await mount()
+    const actions = container.querySelector('.chat .file-actions')!
+    expect(actions.querySelectorAll('button, a')).toHaveLength(1)
+    expect(actions.textContent).toContain(
+      platform === 'linux' ? '下载' : '在文件夹中显示',
+    )
+  },
+)
+
+it('shows message query errors even when text history is collapsed', async () => {
+  vi.mocked(api.messages).mockRejectedValue(new Error('文字读取失败'))
+  await mount()
+  await vi.waitFor(async () => {
+    await flush()
+    const error = Array.from(container.querySelectorAll('[role="alert"]')).find(
+      (el) => el.textContent?.includes('文字读取失败'),
+    )
+    expect(error).toBeDefined()
+    expect(error!.closest('details')).toBeNull()
+  })
+})
+
+it('follows latest text on opening and at the bottom, preserves older reading, and shows sent text', async () => {
+  const message = (id: number) => ({
+    id: `m${id}`,
+    peer_id: 'A',
+    direction: 'incoming' as const,
+    body: `文字 ${id}`,
+    status: 'sent' as const,
+    created_at: id,
+  })
+  let messages: Message[] = [message(1), message(2)]
+  vi.mocked(api.messages).mockImplementation(async () => messages)
+  vi.spyOn(api, 'send').mockImplementation(async () => {
+    const sent = {
+      ...message(6),
+      direction: 'outgoing' as const,
+      body: '我的文字',
+    }
+    messages = [...messages, sent]
+    return sent
+  })
+  await mount()
+  const details = container.querySelector<HTMLDetailsElement>('.text-history')!
+  const texts = container.querySelector<HTMLElement>('.text-history-scroll')!
+  let height = 1000
+  Object.defineProperties(texts, {
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 200 },
+  })
+  async function toggle(open: boolean) {
+    await act(async () => {
+      details.open = open
+      details.dispatchEvent(new Event('toggle'))
+    })
+  }
+  await toggle(true)
+  expect(texts.scrollTop).toBe(1000)
+  texts.scrollTop = 800
+  await act(async () => texts.dispatchEvent(new Event('scroll')))
+  height = 1200
+  messages = [...messages, message(3)]
+  await act(async () => client.setQueryData(agentKeys.messages('A'), messages))
+  await flush()
+  expect(texts.scrollTop).toBe(1200)
+  texts.scrollTop = 100
+  await act(async () => texts.dispatchEvent(new Event('scroll')))
+  height = 1400
+  messages = [...messages, message(5)]
+  await act(async () => {
+    client.setQueryData(agentKeys.messages('A'), messages)
+    client.setQueryData(agentKeys.transfers, [...records, record('new', 'A')])
+    useUi.getState().putUpload({
+      id: 'other',
+      peerId: 'B',
+      file: new File(['x'], 'other.txt'),
+      status: 'uploading',
+      progress: 50,
+    })
+  })
+  await flush()
+  expect(texts.scrollTop).toBe(100)
+  await toggle(false)
+  await act(async () => useUi.getState().setDraft('A', '我的文字'))
+  await click('发送')
+  expect(details.open).toBe(true)
+  expect(texts.textContent).toContain('我的文字')
+  expect(texts.scrollTop).toBe(1400)
 })

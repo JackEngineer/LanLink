@@ -7,7 +7,6 @@ import {
   FolderOpen,
   X,
 } from 'lucide-react'
-import { useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { api } from './api'
 import { EmptyState, InlineError } from './components'
@@ -18,7 +17,6 @@ import {
   percent,
   transferActions,
   transferLabels,
-  type Direction,
   type Peer,
   type Transfer,
   type TransferAction,
@@ -49,7 +47,8 @@ export function Transfers({
   error,
   localPlatform,
 }: TransfersProps) {
-  const [filter, setFilter] = useState<Direction | 'all'>('all')
+  const filter = useUi((state) => state.transferFilter)
+  const setFilter = useUi((state) => state.setTransferFilter)
   const visible = records.filter(
     (transfer) => filter === 'all' || transfer.direction === filter,
   )
@@ -104,6 +103,7 @@ export function IncomingTransfers({
 }) {
   const selectPeer = useUi((state) => state.selectPeer)
   const setView = useUi((state) => state.setView)
+  const setFilter = useUi((state) => state.setTransferFilter)
   const sources = new Map<string, number>()
   for (const transfer of records) {
     if (
@@ -129,9 +129,13 @@ export function IncomingTransfers({
             type="button"
             className="button button-small"
             key={id}
-            onClick={() =>
-              peer?.paired ? selectPeer(id) : setView('transfers')
-            }
+            onClick={() => {
+              if (peer?.paired) selectPeer(id)
+              else {
+                setFilter('incoming')
+                setView('transfers')
+              }
+            }}
           >
             <ArrowDownToLine size={15} aria-hidden="true" />
             <span>
@@ -189,6 +193,7 @@ export function TransferRows({
               }
               agentAvailable={agentAvailable}
               localPlatform={localPlatform}
+              devicePage={peerId !== undefined}
             />
           ))}
         </ol>
@@ -205,11 +210,13 @@ const actionLabels: Record<TransferAction, string> = {
 }
 
 function TransferRow({
+  devicePage,
   transfer,
   peerName,
   agentAvailable,
   localPlatform,
 }: {
+  devicePage: boolean
   transfer: Transfer
   peerName: string
   agentAvailable: boolean
@@ -277,7 +284,7 @@ function TransferRow({
               <FolderOpen size={15} aria-hidden="true" /> 在文件夹中显示
             </button>
           )}
-          {downloadable && agentAvailable && (
+          {downloadable && agentAvailable && (!devicePage || !canReveal) && (
             <a
               className="button button-small"
               href={api.downloadUrl(transfer.id)}
