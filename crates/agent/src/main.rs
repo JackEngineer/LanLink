@@ -5,6 +5,7 @@ mod manual;
 mod mobile;
 mod mobile_trust;
 mod network;
+mod reveal;
 mod state;
 mod updates;
 mod upgrade;

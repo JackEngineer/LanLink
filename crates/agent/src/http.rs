@@ -1,6 +1,6 @@
 use crate::{
     files::{self, UploadGuard},
-    manual, mobile, network,
+    manual, mobile, network, reveal,
     state::State as App,
     updates, upgrade,
 };
@@ -72,6 +72,7 @@ pub fn router(state: Arc<App>, web_dir: std::path::PathBuf, updater: upgrade::Up
         .route("/api/v1/transfers", get(transfers).post(upload))
         .route("/api/v1/transfers/{id}/{action}", post(transfer_action))
         .route("/api/v1/transfers/{id}/download", get(download))
+        .route("/api/v1/transfers/{id}/reveal", post(reveal_transfer))
         .route("/api/v1/settings", get(settings).patch(update_settings))
         .route("/api/v1/ws", get(events))
         .merge(mobile::desktop_router(web_dir.clone()))
@@ -140,7 +141,7 @@ async fn protect(State(state): State<Arc<App>>, request: Request, next: Next) ->
     let deny = || {
         (
             StatusCode::FORBIDDEN,
-            Json(json!({"error":"local origin or authentication rejected"})),
+            Json(json!({"error":"本机来源或身份验证未通过。"})),
         )
             .into_response()
     };
@@ -179,7 +180,7 @@ async fn protect(State(state): State<Arc<App>>, request: Request, next: Next) ->
             .and_then(|v| v.to_str().ok())
             .is_none_or(|v| !v.starts_with("application/json"))
     {
-        response = (response.status(), Json(json!({"error":"request rejected"}))).into_response();
+        response = (response.status(), Json(json!({"error":"请求未被接受。"}))).into_response();
     }
     let headers = response.headers_mut();
     headers.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"));
@@ -465,6 +466,33 @@ async fn download(
     let file = tokio::fs::File::open(files::download_path(&s, &t).await?).await?;
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(file));
     Ok(attachment(&t.name, t.size, body))
+}
+
+async fn reveal_transfer(State(state): State<Arc<App>>, Path(id): Path<String>) -> Response {
+    use reveal::RevealError;
+    let (status, message) = match reveal::reveal(&state, &id).await {
+        Ok(()) => return StatusCode::NO_CONTENT.into_response(),
+        Err(RevealError::MissingTransfer) => (StatusCode::NOT_FOUND, "找不到这条传输记录。"),
+        Err(RevealError::NotReceived) => (StatusCode::CONFLICT, "只能定位已接收完成的文件。"),
+        Err(RevealError::MissingFile) => (
+            StatusCode::NOT_FOUND,
+            "找不到文件，文件可能已被移动或删除。",
+        ),
+        Err(RevealError::UnsafePath) => (
+            StatusCode::FORBIDDEN,
+            "无法定位文件，接收目录中的文件位置已改变。",
+        ),
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Err(RevealError::Unsupported) => (
+            StatusCode::NOT_IMPLEMENTED,
+            "当前系统不支持在文件夹中显示。",
+        ),
+        Err(RevealError::Failed) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "无法在文件夹中显示，请稍后重试。",
+        ),
+    };
+    (status, Json(json!({"error": message}))).into_response()
 }
 
 pub fn attachment(name: &str, size: u64, body: Body) -> Response {

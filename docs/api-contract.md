@@ -24,6 +24,8 @@ All routes use `/api/v1`. JSON response arrays are bare arrays. Errors use `{ "e
 - POST transfers/{id}/reject -> `{ok:true}`
 - POST transfers/{id}/cancel -> `{ok:true}`
 - POST transfers/{id}/retry -> `{ok:true}`
+- POST transfers/{id}/reveal -> HTTP 204，无正文。仅本机 Agent 提供；必须通过 Host、Origin 和 `X-LANLink-Token` 验证。请求只使用传输 ID，不接受客户端指定的路径。仅 `completed` 且方向为 `incoming` 的记录可定位。复用下载路径解析，兼容旧版保存的文件名；同名文件按各自传输 ID 区分。目标必须是接收目录中的普通文件，拒绝符号链接、Windows 重解析点和越界路径。macOS 在 Finder 中选中文件；Windows 使用 `SHOpenFolderAndSelectItems` 在文件资源管理器中选中文件，不使用 Explorer 命令行。不打开文件本体。
+  错误均返回中文 `{error:string}`。记录不存在为 404；未完成或发送记录为 409；文件已移动或删除为 404；目录、链接或路径越界为 403；其他系统为 501；文件系统或文件管理器调用失败为 500。认证失败为 403。错误不返回本机路径，失败不修改传输记录。204 表示系统已接受定位请求；文件管理器的实际选中结果需要对应桌面会话验收。
 - GET settings -> `{download_dir:string,max_file_size:number}`
 - PATCH settings `{max_file_size:number}` -> settings
 
