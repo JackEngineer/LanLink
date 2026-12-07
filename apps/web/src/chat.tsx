@@ -8,7 +8,6 @@ import {
   CircleHelp,
   Copy,
   Link2,
-  MessageSquare,
   Paperclip,
   Send,
   Upload,
@@ -32,8 +31,9 @@ import {
   type Message,
   type Pairing,
   type Peer,
+  type Transfer,
 } from './lanlink'
-import { UploadRows } from './transfers'
+import { TransferRows } from './transfers'
 import { agentKey, agentKeys, useFileUploads } from './use-lanlink'
 import { useUi } from './ui-state'
 import { waitForPairingCode } from './wait-for-pairing'
@@ -42,8 +42,7 @@ export function StartChat() {
   const openSidebar = useUi((state) => state.setSidebarOpen)
 
   return (
-    <EmptyState icon={<MessageSquare size={29} />} title="选择设备开始聊天">
-      <p>在设备列表中选中一台设备，配对后即可互传消息和文件。</p>
+    <EmptyState icon={<Upload size={29} />} title="选择设备收发文件">
       <button
         className="button mobile-only"
         type="button"
@@ -114,6 +113,10 @@ interface ChatProps {
   agentAvailable: boolean
   isLoading: boolean
   messagesError: Error | null
+  transfers?: Transfer[]
+  transfersError?: Error | null
+  transfersLoading?: boolean
+  localPlatform?: string
 }
 
 export function Chat({
@@ -123,15 +126,28 @@ export function Chat({
   agentAvailable,
   isLoading,
   messagesError,
+  transfers = [],
+  transfersError,
+  transfersLoading = false,
+  localPlatform,
 }: ChatProps) {
   const client = useQueryClient()
   const inputFile = useRef<HTMLInputElement>(null)
   const inputMessage = useRef<HTMLTextAreaElement>(null)
   const scrollArea = useRef<HTMLDivElement>(null)
-  const pinnedToBottom = useRef(true)
   const dragDepth = useRef(0)
   const [dragging, setDragging] = useState(false)
   const [fileError, setFileError] = useState<Error | null>(null)
+  const uploadIds = useUi((state) =>
+    state.uploads
+      .filter((item) => item.peerId === peer.id)
+      .map((item) => item.id)
+      .join(','),
+  )
+  const fileActivity = transfers
+    .filter((transfer) => transfer.peer_id === peer.id)
+    .map((transfer) => `${transfer.id}:${transfer.status === 'offered'}`)
+    .join(',')
   const draft = useUi((state) => state.drafts[peer.id] ?? '')
   const updateDraft = useUi((state) => state.setDraft)
   const { startUpload } = useFileUploads()
@@ -145,7 +161,6 @@ export function Chat({
     onSuccess: (message, body) => {
       if (useUi.getState().drafts[peer.id]?.trim() === body)
         updateDraft(peer.id, '')
-      pinnedToBottom.current = true
       client.setQueryData<Message[]>(
         agentKeys.messages(peer.id),
         (current = []) => [
@@ -158,11 +173,8 @@ export function Chat({
   })
 
   useLayoutEffect(() => {
-    const container = scrollArea.current
-    if (container && pinnedToBottom.current) {
-      container.scrollTop = container.scrollHeight
-    }
-  }, [messages])
+    if (scrollArea.current) scrollArea.current.scrollTop = 0
+  }, [fileActivity, uploadIds])
 
   function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -182,9 +194,6 @@ export function Chat({
     for (const file of files) {
       if (file.size > maxFileSize) oversized.push(file.name)
       else startUpload(peer.id, file)
-    }
-    if (files.length > 0 && oversized.length === 0) {
-      useUi.getState().setView('transfers')
     }
     setFileError(
       oversized.length
@@ -226,7 +235,7 @@ export function Chat({
   return (
     <section
       className="chat"
-      aria-label={`与 ${peer.name} 的聊天`}
+      aria-label={`与 ${peer.name} 收发文件`}
       onDragEnter={dragEnter}
       onDragLeave={dragLeave}
       onDragOver={(event) => {
@@ -237,42 +246,51 @@ export function Chat({
       }}
       onDrop={drop}
     >
-      <div
-        className="chat-history"
-        ref={scrollArea}
-        onScroll={(event) => {
-          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
-          pinnedToBottom.current = scrollHeight - scrollTop - clientHeight < 96
-        }}
-      >
-        <InlineError error={messagesError} />
-        {!messagesError && isLoading && (
-          <p className="loading">正在读取聊天记录…</p>
-        )}
-        {!messagesError && !isLoading && sorted.length === 0 && (
-          <EmptyState icon={<MessageSquare size={29} />} title="还没有消息">
-            <p>发送一条消息，或拖入文件。</p>
-          </EmptyState>
-        )}
-        {sorted.length > 0 && (
-          <ol
-            className="messages"
-            aria-label="聊天记录"
-            aria-live="polite"
-            aria-relevant="additions"
-          >
-            {sorted.map((message) => (
-              <MessageBubble
-                key={message.id}
-                message={message}
-                agentAvailable={agentAvailable}
-              />
-            ))}
-          </ol>
-        )}
+      <div className="chat-history" ref={scrollArea} aria-label="设备文件">
+        <InlineError error={transfersError} />
+        {transfersLoading && <p className="loading">正在读取传输记录…</p>}
+        <TransferRows
+          records={transfers}
+          peers={[peer]}
+          peerId={peer.id}
+          agentAvailable={agentAvailable}
+          localPlatform={localPlatform}
+        />
+        {!transfersLoading &&
+          !transfersError &&
+          !uploadIds &&
+          !transfers.some((transfer) => transfer.peer_id === peer.id) && (
+            <EmptyState icon={<Upload size={29} />} title="暂无文件" />
+          )}
       </div>
+      {(sorted.length > 0 || messagesError || isLoading) && (
+        <details className="text-history">
+          <summary>文字记录</summary>
+          <div className="text-history-scroll">
+            <InlineError error={messagesError} />
+            {!messagesError && isLoading && (
+              <p className="loading">正在读取文字记录…</p>
+            )}
+            {sorted.length > 0 && (
+              <ol
+                className="messages"
+                aria-label="文字记录"
+                aria-live="polite"
+                aria-relevant="additions"
+              >
+                {sorted.map((message) => (
+                  <MessageBubble
+                    key={message.id}
+                    message={message}
+                    agentAvailable={agentAvailable}
+                  />
+                ))}
+              </ol>
+            )}
+          </div>
+        </details>
+      )}
       <div className="composer-area">
-        <UploadRows peerId={peer.id} agentAvailable={agentAvailable} />
         <InlineError error={fileError || send.error} />
         {!peer.online && agentAvailable && (
           <p className="composer-note">
@@ -293,14 +311,14 @@ export function Chat({
             }}
           />
           <button
-            className="icon-button attach-button"
+            className="button button-primary attach-button"
             type="button"
             aria-label="选择文件"
             title="选择文件"
             disabled={!canAttach}
             onClick={() => inputFile.current?.click()}
           >
-            <Paperclip size={20} aria-hidden="true" />
+            <Paperclip size={18} aria-hidden="true" /> 选择文件
           </button>
           <textarea
             ref={inputMessage}
@@ -323,7 +341,7 @@ export function Chat({
             }}
           />
           <button
-            className="button button-primary send-button"
+            className="button send-button"
             type="submit"
             disabled={!hasText || tooLong || !agentAvailable || send.isPending}
           >

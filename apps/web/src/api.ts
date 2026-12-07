@@ -51,6 +51,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const error: unknown = await response.json().catch(() => null)
     throw responseError(error, response.status)
   }
+  if (response.status === 204) return undefined as T
   return response.json()
 }
 
@@ -214,6 +215,8 @@ export const api = {
   upload,
   transferAction: (id: string, action: TransferAction) =>
     mutate<Ok>('POST', `/transfers/${pathId(id)}/${action}`),
+  revealTransfer: (id: string) =>
+    mutate<void>('POST', `/transfers/${pathId(id)}/reveal`),
   downloadUrl: (id: string) => `${base}/transfers/${pathId(id)}/download`,
   mobile: async (signal?: AbortSignal) =>
     request<MobileState>('/mobile', {

@@ -9,7 +9,7 @@ import { PairingDialog, PairingRequests, Sidebar } from './devices'
 import { platformName, type Peer } from './lanlink'
 import { MobileTransferDialog } from './mobile-transfer'
 import { SettingsPage } from './settings'
-import { Transfers } from './transfers'
+import { IncomingTransfers, Transfers } from './transfers'
 import {
   agentKey,
   agentKeys,
@@ -79,7 +79,7 @@ export function App() {
       ? '文件传输'
       : view === 'settings'
         ? '设置'
-        : (peer?.name ?? '聊天')
+        : (peer?.name ?? '设备')
 
   return (
     <div
@@ -177,6 +177,11 @@ export function App() {
             <InlineError error={pairings.error} />
           </div>
         )}
+        <IncomingTransfers
+          records={transfers.data ?? []}
+          peers={peers}
+          currentPeerId={view === 'chat' ? peer?.id : undefined}
+        />
         <PairingRequests
           pairings={activePairings}
           onSelect={(pairing) => setPairingId(pairing.id)}
@@ -188,6 +193,7 @@ export function App() {
             agentAvailable={agentAvailable}
             isLoading={transfers.isPending}
             error={transfers.error}
+            localPlatform={device.data?.platform}
           />
         )}
         {view === 'settings' && (
@@ -212,6 +218,10 @@ export function App() {
                 agentAvailable={agentAvailable}
                 isLoading={messages.isPending}
                 messagesError={messages.error}
+                transfers={transfers.data ?? []}
+                transfersError={transfers.error}
+                transfersLoading={transfers.isPending}
+                localPlatform={device.data?.platform}
               />
             ) : (
               <PairPeer

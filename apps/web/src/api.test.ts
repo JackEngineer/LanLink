@@ -504,3 +504,31 @@ describe('local Agent requests', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 })
+
+it('reveals an encoded transfer with local authentication and accepts an empty 204 response', async () => {
+  const fetchMock = mockFetch(
+    Response.json({ token: 'launch-token' }),
+    new Response(null, { status: 204 }),
+  )
+  await expect(api.revealTransfer('file /?#')).resolves.toBeUndefined()
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    2,
+    '/api/v1/transfers/file%20%2F%3F%23/reveal',
+    expect.objectContaining({
+      method: 'POST',
+      credentials: 'same-origin',
+      mode: 'same-origin',
+      headers: new Headers({ 'X-LANLink-Token': 'launch-token' }),
+    }),
+  )
+})
+
+it('surfaces a missing received file when revealing it', async () => {
+  mockFetch(
+    Response.json({ token: 'launch-token' }),
+    Response.json({ error: '找不到已接收的文件。' }, { status: 404 }),
+  )
+  await expect(api.revealTransfer('missing')).rejects.toThrow(
+    '找不到已接收的文件。',
+  )
+})

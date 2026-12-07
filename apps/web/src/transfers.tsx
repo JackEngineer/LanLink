@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ArrowUpFromLine,
   File,
+  FolderOpen,
   X,
 } from 'lucide-react'
 import { useState } from 'react'
@@ -31,6 +32,7 @@ interface TransfersProps {
   agentAvailable: boolean
   isLoading: boolean
   error: Error | null
+  localPlatform?: string
 }
 
 const filters = [
@@ -45,22 +47,13 @@ export function Transfers({
   agentAvailable,
   isLoading,
   error,
+  localPlatform,
 }: TransfersProps) {
   const [filter, setFilter] = useState<Direction | 'all'>('all')
-  const names = new Map(peers.map((peer) => [peer.id, peer.name]))
+  const visible = records.filter(
+    (transfer) => filter === 'all' || transfer.direction === filter,
+  )
   const hasUploads = useUi((state) => state.uploads.length > 0)
-  const visible = records
-    .filter((transfer) => filter === 'all' || transfer.direction === filter)
-    .sort((left, right) => {
-      const leftPending =
-        left.status === 'offered' && left.direction === 'incoming'
-      const rightPending =
-        right.status === 'offered' && right.direction === 'incoming'
-      return (
-        Number(rightPending) - Number(leftPending) ||
-        right.created_at - left.created_at
-      )
-    })
   const showUploads = filter !== 'incoming' && hasUploads
 
   return (
@@ -79,33 +72,128 @@ export function Transfers({
           ))}
         </div>
         <InlineError error={error} />
-        {showUploads && <UploadRows agentAvailable={agentAvailable} />}
         {!error && isLoading && <p className="loading">正在读取传输记录…</p>}
         {!error && !isLoading && !showUploads && visible.length === 0 && (
           <EmptyState
             icon={<ArrowLeftRight size={29} />}
             title={filter === 'all' ? '暂无传输记录' : '没有符合条件的传输'}
           >
-            {filter === 'all' && <p>从聊天中发送文件，或在这里接收文件。</p>}
+            {filter === 'all' && <p>选中设备即可收发文件。</p>}
           </EmptyState>
         )}
-        {visible.length > 0 && (
-          <ol className="transfer-list">
-            {visible.map((transfer) => (
-              <TransferRow
-                key={transfer.id}
-                transfer={transfer}
-                peerName={
-                  names.get(transfer.peer_id) ||
-                  `设备 ${transfer.peer_id.slice(0, 8)}`
-                }
-                agentAvailable={agentAvailable}
-              />
-            ))}
-          </ol>
-        )}
+        <TransferRows
+          records={visible}
+          peers={peers}
+          agentAvailable={agentAvailable}
+          localPlatform={localPlatform}
+          showUploads={filter !== 'incoming'}
+        />
       </div>
     </section>
+  )
+}
+
+export function IncomingTransfers({
+  records,
+  peers,
+  currentPeerId,
+}: {
+  records: Transfer[]
+  peers: Peer[]
+  currentPeerId?: string
+}) {
+  const selectPeer = useUi((state) => state.selectPeer)
+  const setView = useUi((state) => state.setView)
+  const sources = new Map<string, number>()
+  for (const transfer of records) {
+    if (
+      transfer.direction === 'incoming' &&
+      transfer.status === 'offered' &&
+      transfer.peer_id !== currentPeerId
+    ) {
+      sources.set(transfer.peer_id, (sources.get(transfer.peer_id) ?? 0) + 1)
+    }
+  }
+  if (sources.size === 0) return null
+
+  return (
+    <section className="incoming-transfers" aria-label="待接收文件">
+      <div className="sr-only" role="status">
+        {Array.from(sources.values()).reduce((sum, count) => sum + count, 0)}{' '}
+        个文件待接收
+      </div>
+      {Array.from(sources, ([id, count]) => {
+        const peer = peers.find((item) => item.id === id)
+        return (
+          <button
+            type="button"
+            className="button button-small"
+            key={id}
+            onClick={() =>
+              peer?.paired ? selectPeer(id) : setView('transfers')
+            }
+          >
+            <ArrowDownToLine size={15} aria-hidden="true" />
+            <span>
+              {peer?.name || `设备 ${id.slice(0, 8)}`} · {count} 个待接收
+            </span>
+          </button>
+        )
+      })}
+    </section>
+  )
+}
+
+export function TransferRows({
+  records,
+  peers,
+  peerId,
+  agentAvailable,
+  localPlatform,
+  showUploads = true,
+}: {
+  records: Transfer[]
+  peers: Peer[]
+  peerId?: string
+  agentAvailable: boolean
+  localPlatform?: string
+  showUploads?: boolean
+}) {
+  const names = new Map(peers.map((peer) => [peer.id, peer.name]))
+  const visible = records
+    .filter((transfer) => peerId === undefined || transfer.peer_id === peerId)
+    .sort((left, right) => {
+      const leftPending =
+        left.status === 'offered' && left.direction === 'incoming'
+      const rightPending =
+        right.status === 'offered' && right.direction === 'incoming'
+      return (
+        Number(rightPending) - Number(leftPending) ||
+        right.created_at - left.created_at
+      )
+    })
+  return (
+    <>
+      {showUploads && (
+        <UploadRows peerId={peerId} agentAvailable={agentAvailable} />
+      )}
+      {visible.length > 0 && (
+        <ol className="transfer-list" aria-label="文件传输记录">
+          {visible.map((transfer) => (
+            <TransferRow
+              key={transfer.id}
+              transfer={transfer}
+              peerName={
+                names.get(transfer.peer_id) ||
+                `设备 ${transfer.peer_id.slice(0, 8)}`
+              }
+              agentAvailable={agentAvailable}
+              localPlatform={localPlatform}
+            />
+          ))}
+        </ol>
+      )}
+    </>
   )
 }
 
@@ -120,10 +208,12 @@ function TransferRow({
   transfer,
   peerName,
   agentAvailable,
+  localPlatform,
 }: {
   transfer: Transfer
   peerName: string
   agentAvailable: boolean
+  localPlatform?: string
 }) {
   const client = useQueryClient()
   const perform = useMutation({
@@ -132,6 +222,10 @@ function TransferRow({
     onSettled: () =>
       void client.invalidateQueries({ queryKey: agentKeys.transfers }),
   })
+  const reveal = useMutation({
+    mutationFn: () => api.revealTransfer(transfer.id),
+  })
+  const canReveal = localPlatform === 'macos' || localPlatform === 'windows'
   const actions = transferActions(transfer)
   const incoming = transfer.direction === 'incoming'
   const DirectionIcon = incoming ? ArrowDownToLine : ArrowUpFromLine
@@ -165,13 +259,24 @@ function TransferRow({
           />
         )}
         {transfer.error && <p className="file-error">{transfer.error}</p>}
-        <InlineError error={perform.error} />
+        <InlineError error={perform.error || reveal.error} />
       </div>
       <div className="transfer-actions">
         <span className={`transfer-status status-${transfer.status}`}>
           {transferLabels[transfer.status]}
         </span>
         <div className="file-actions">
+          {downloadable && canReveal && (
+            <button
+              className="button button-small"
+              type="button"
+              disabled={!agentAvailable || reveal.isPending}
+              aria-label={`在文件夹中显示 ${transfer.name}`}
+              onClick={() => reveal.mutate()}
+            >
+              <FolderOpen size={15} aria-hidden="true" /> 在文件夹中显示
+            </button>
+          )}
           {downloadable && agentAvailable && (
             <a
               className="button button-small"
