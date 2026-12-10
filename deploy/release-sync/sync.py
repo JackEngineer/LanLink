@@ -73,6 +73,12 @@ class Version:
         return cls(tag, f'{major}.{minor}.{patch}', preview is not None,
                    (int(major), int(minor), int(patch), preview is None, int(preview or 0)))
 
+    def arm64_dmg(self):
+        # Previous releases retain their original, exact four-file manifests.
+        if self.order[:3] < (0, 2, 4):
+            return None
+        return f'LANLink-{self.base}-aarch64-apple-darwin.dmg'
+
     def packages(self):
         prefix = f'LANLink-{self.base}'
         return (
@@ -80,6 +86,7 @@ class Version:
             f'{prefix}-aarch64-apple-darwin.zip',
             f'{prefix}-x86_64-apple-darwin.zip',
             f'{prefix}-x86_64-pc-windows-msvc.zip',
+            *((self.arm64_dmg(),) if self.arm64_dmg() else ()),
         )
 
     def assets(self):
@@ -511,8 +518,26 @@ def verify_links(html, version):
 
 def render(html, current, version):
     verify_links(html, current)
-    for old, new in zip(site_links(current), site_links(version)):
+    # Match unchanged asset formats separately from the manifest: the fifth
+    # package must never inherit the old SHA256SUMS link during rollout.
+    old_urls, new_urls = site_links(current), site_links(version)
+    if current.arm64_dmg() and not version.arm64_dmg():
+        raise SyncError('Use the archived website for rollback across the DMG rollout')
+    for old, new in zip(old_urls[:-1], new_urls[:-1]):
         html = html.replace(f'href="{old}"', f'href="{new}"')
+    html = html.replace(f'href="{old_urls[-1]}"', f'href="{new_urls[-1]}"')
+    if version.arm64_dmg() and not current.arm64_dmg():
+        # The first legacy link is the Apple Silicon PKG, already inside the
+        # correct platform card. Leave PKG and ZIP as clearly labelled fallbacks.
+        pkg_url = new_urls[0]
+        dmg_url = new_urls[-2]
+        pkg_link = re.compile(r'(<a\b[^<>]*\bhref="' + re.escape(pkg_url) + r'"[^<>]*>)')
+        dmg_link = (f'<a class="artifact-link" href="{dmg_url}" download '
+                    'aria-label="下载 Mac · Apple Silicon DMG">'
+                    '<img src="./assets/download.svg" alt="" width="18" height="18" /> DMG</a>\n          ')
+        html, inserted = pkg_link.subn(lambda match: dmg_link + match[0], html)
+        if inserted != 1:
+            raise SyncError('Cannot locate the unique Apple Silicon package link for the DMG')
     html, replaced = VERSION_HTML.subn(f'<span class="release-version">{version.tag}</span>', html)
     if replaced != 1:
         raise SyncError('Website must have exactly one release version')

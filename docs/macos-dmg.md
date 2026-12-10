@@ -1,6 +1,6 @@
 # macOS 拖拽安装盘候选
 
-图形安装盘由 Finder 显示，不需要安装程序或运行额外脚本。盘内是已构建、校验过签名完整性的 `LANLink.app`，与指向系统 `/Applications` 的链接。它不替换正式发布管线、已有 PKG、ZIP 或自动更新资源。
+图形安装盘由 Finder 显示，不需要安装程序或运行额外脚本。盘内是已构建、校验过签名完整性的 `LANLink.app`，与指向系统 `/Applications` 的链接。此处说明独立预览，不更改现有 PKG、ZIP 或自动更新资源。v0.2.4 起的正式资产契约另见[官网发布手册](../deploy/release-sync/README.md)。
 
 先按 `bash scripts/macos/package.sh aarch64-apple-darwin` 构建应用；如需在 Mac 上打一个独立布局候选：
 
