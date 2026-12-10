@@ -6,16 +6,21 @@
 
 1. 将审核后的源代码合入 `main`，确保 `package.json`、`apps/web/package.json` 和 Cargo workspace 的版本一致。
 2. 推送 `vX.Y.Z` 或 `vX.Y.Z-preview.N` 标签；标签基础版本必须等于源代码版本。工作流会先运行站点与同步测试，再在 GitHub 托管的 macOS ARM、macOS Intel、Windows runner 上测试并打包。
-3. 在该标签的 **Build verified release** 运行中，下载唯一的 `release-set-<tag>` artifact，解压后把其中六个文件原样上传到同一标签的 GitHub Release 草稿：四个最终安装包、`SHA256SUMS`、`SHA256SUMS.sigstore.jsonl`。不要上传 artifact 外层 ZIP，不要重新压缩或修改文件。工作流不自动发布 Release。预览标签应勾选预发行版本，全部文件上传完后再发布。
+3. 在该标签的 **Build verified release** 运行中，下载唯一的 `release-set-<tag>` artifact，解压后把其中全部文件原样上传到同一标签的 GitHub Release 草稿：该版本要求的全部最终安装包、`SHA256SUMS`、`SHA256SUMS.sigstore.jsonl`。不要上传 artifact 外层 ZIP，不要重新压缩或修改文件。工作流不自动发布 Release。预览标签应勾选预发行版本，全部文件上传完后再发布。
 
-最终安装包名称为 `LANLink-X.Y.Z-aarch64-apple-darwin.pkg`、`LANLink-X.Y.Z-aarch64-apple-darwin.zip`、`LANLink-X.Y.Z-x86_64-apple-darwin.zip`、`LANLink-X.Y.Z-x86_64-pc-windows-msvc.zip`。独立的 Ubuntu 签名任务只读取本次运行的构建 artifact，核对恰好这四个文件，计算 `SHA256SUMS`，再使用固定提交的官方 `actions/attest` 为清单生成 SLSA 构建来源证明。清单的签名与四个文件的 SHA-256 一起覆盖全部安装包字节。
+最终安装包名称为 `LANLink-X.Y.Z-aarch64-apple-darwin.pkg`、`LANLink-X.Y.Z-aarch64-apple-darwin.zip`、`LANLink-X.Y.Z-x86_64-apple-darwin.zip`、`LANLink-X.Y.Z-x86_64-pc-windows-msvc.zip`。独立的 Ubuntu 签名任务只读取本次运行的构建 artifact，核对恰好该标签要求的安装包，计算 `SHA256SUMS`，再使用固定提交的官方 `actions/attest` 为清单生成 SLSA 构建来源证明。清单的签名与每个安装包的 SHA-256 一起覆盖全部安装包字节。
+
+从 v0.2.4（含该版本的预览标签）起，在原四个安装包之外新增 `LANLink-X.Y.Z-aarch64-apple-darwin.dmg`。五包均由同一次标签工作流生成并由同一个清单和 Sigstore 证明覆盖。v0.2.3 及更早的历史清单仍必须且只需原四包。新首页在 Apple Silicon 卡片首位展示 DMG，保留同版本 PKG/ZIP 和全部历史直链；Intel 和 Windows 下载不改。更新索引仍只返回当前发行标签。
+
+**切换前的独立安全验收。** 发布器、审核工作流和 GitHub 来源证明验证不能替代 macOS Developer ID 签名和 Apple 公证。当前托管标签工作流没有 Apple 凭证，开发镜像不应替换官网默认下载，直至其正式候选可通过保留下载隔离标记的真实 Mac 首开验收。先以审核后的源同步新 verifier 和固定 workflow 副本，停 timer 并确认同步服务已退出，再执行 `--check` 并核对原首页、历史链接和原 release.json 均未变化。部署失败保持并使用上一版归档；不要通过手动改首页绕过来源证明。
+
 
 服务器每 15 分钟检查公开 Release。每个新版本必须依次通过以下检查，`--check`、缓存命中及回滚目录内已有安装包也不例外：
 
 - 通过 GitHub Git API 解析精确 `refs/tags/<tag>`（支持 annotated tag），确认提交在 `main` 历史中；不使用 Release 的 `target_commitish`。
 - 对比该提交中 `release.yml` 的不可变 Git blob 摘要和 root 安装的审核副本。仅有同名工作流不足以获得信任，标签中的替换工作流会被拒绝。
 - 下载有大小上限的清单与 Sigstore bundle，通过 root 安装的 GitHub CLI 验证签名、仓库、完整工作流标签身份、源 ref、源提交及签名工作流提交，拒绝自托管 runner。使用本地信任根和隔离的空 CLI 配置，无需 GitHub 令牌或登录。
-- 确认签名清单恰好覆盖四个文件，核对 GitHub 的文件大小及可用摘要，并重新读取暂存包校验 SHA-256。切换前重新解析标签，标签移动则停止。
+- 确认签名清单恰好覆盖该标签要求的全部安装包，核对 GitHub 的文件大小及可用摘要，并重新读取暂存包校验 SHA-256。切换前重新解析标签，标签移动则停止。
 
 来源证明缺失、无效、错误标签或提交、非审核工作流、缺包、校验失败或暂存出错时保留在线版本，定时器下次重试。当前已在线的历史版本不追补来源证明；没有新品时仍检查已有文件和公网入口，避免中断旧链接。Sigstore bundle 仅用于临时校验，不增加首页下载链接。
 
@@ -43,7 +48,7 @@ Intel 候选使用目标 `x86_64-apple-darwin`。预览候选另设 `LANLINK_REL
 
 **验收首次打开。** 使用默认安全策略的干净 Mac，从浏览器下载候选原件，保留下载隔离标记并核对摘要。Apple Silicon 的 ZIP 和 PKG 分别安装并首次打开，Intel ZIP 使用 Intel Mac 验收。记录 macOS 版本、机器架构、安装包摘要、Gatekeeper 提示，以及能否在 LANLink 中与另一台设备配对并发出首条消息。出现拦截就记录原始提示并停止该用例。运行 `python3 -B scripts/macos/test_package.py -v` 可以复核打包分支和失败退出行为；其中 Apple 服务使用模拟响应，原生启动器测试只在 macOS 执行。
 
-**接入正式发布。** 手工候选仅用于验收。若决定让官网分发已公证的版本，需要另行授权在托管的 macOS runner 上使用 Apple 凭证、修改并审核标签工作流，并由服务器管理员更新审核副本。正式 Release 仍使用同一次经审核的标签构建生成的六个原始文件。发布后按上面的首开流程再次验收官网下载件。[Apple 公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+**接入正式发布。** 手工候选仅用于验收。若决定让官网分发已公证的版本，需要另行授权在托管的 macOS runner 上使用 Apple 凭证、修改并审核标签工作流，并由服务器管理员更新审核副本。正式 Release 仍使用同一次经审核的标签构建生成的全部原始文件。发布后按上面的首开流程再次验收官网下载件。[Apple 公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
 ## 在现有 Ubuntu 部署一次
 

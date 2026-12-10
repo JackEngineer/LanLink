@@ -35,6 +35,6 @@ LANLink 面向 macOS 和 Windows。桌面设备运行 Rust Agent，用户在 LAN
 
 ## 官网与安装包发布
 
-- PR 检查由 [Build and test](.github/workflows/build.yml) 定义。推送发行标签会触发[构建、打包和签名工作流](.github/workflows/release.yml)。发布时将该次运行产出的四个安装包、校验清单及签名证明原样上传至对应 GitHub Release。
+- PR 检查由 [Build and test](.github/workflows/build.yml) 定义。推送发行标签会触发[构建、打包和签名工作流](.github/workflows/release.yml)。发布时将该标签要求的全部安装包、校验清单及签名证明原样上传至对应 GitHub Release。
 - 官网同步要求验证标签、源码提交、审核过的工作流、签名证明和安装包摘要。更新工作流时，按[自动发布手册](deploy/release-sync/README.md)同步处理服务器上的审核副本。发布或回滚时保留历史下载直链。
 - 手动部署按[官网部署指南](docs/website-deploy.md)执行。完成后核查公网首页、校验清单和安装包，记录实际在线版本及结果。验收示例见[官网验收记录](docs/website-acceptance.md)。

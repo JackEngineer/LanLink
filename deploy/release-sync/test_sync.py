@@ -99,6 +99,86 @@ class ReleaseSyncTest(unittest.TestCase):
         preview = sync.render(stable, self.stable, self.new)
         self.assertIn(payload, preview)
 
+    def test_dmg_rollout_attests_and_keeps_historical_downloads(self):
+        future = sync.Version.parse('v0.2.4-preview.1')
+        legacy = sync.Version.parse('v0.2.3')
+        self.assertIsNone(legacy.arm64_dmg())
+        self.assertEqual(len(legacy.packages()), 4)
+        self.assertEqual(future.arm64_dmg(), 'LANLink-0.2.4-aarch64-apple-darwin.dmg')
+        self.assertEqual(len(future.packages()), 5)
+        self.add_release(future)
+        sync.sync(self.root, check=True)
+        self.assertEqual(self.current.resolve(), self.old)
+        sync.sync(self.root)
+        site = self.current.resolve()
+        self.assertNotEqual(site, self.old)
+        directory = site / 'downloads' / future.tag
+        self.assertEqual((directory / future.arm64_dmg()).read_bytes(),
+                         self.package_data(future)[future.arm64_dmg()])
+        self.assertIn(future.arm64_dmg(), sync.read_manifest(
+            (directory / sync.MANIFEST).read_bytes(), future.packages()))
+        html = (site / 'index.html').read_text(encoding='utf-8')
+        sync.verify_links(html, future)
+        self.assertIn('下载 Mac · Apple Silicon DMG', html)
+        self.assertLess(html.index(future.arm64_dmg()), html.index(future.packages()[0]))
+        for legacy in (self.initial, self.live):
+            previous = site / 'downloads' / legacy.tag
+            self.assertEqual({p.name: p.read_bytes() for p in previous.iterdir()}, self.package_data(legacy))
+        self.assertGreaterEqual(self.verifier.call_count, 2)
+
+    def test_missing_or_corrupt_dmg_does_not_change_active_website(self):
+        future = sync.Version.parse('v0.2.4')
+        for expected, arguments in (
+            ('missing release assets', {'missing': future.arm64_dmg()}),
+            ('SHA256SUMS disagree', {'corrupt': future.arm64_dmg()}),
+        ):
+            with self.subTest(expected=expected):
+                self.releases_api.clear()
+                self.remote.clear()
+                self.add_release(future, **arguments)
+                with self.assertRaisesRegex(sync.SyncError, expected):
+                    sync.sync(self.root)
+                self.assertEqual(self.current.resolve(), self.old)
+                self.assertFalse((self.old / 'downloads' / future.tag).exists())
+
+    def test_dmg_must_be_in_signed_manifest_and_match_expected_version(self):
+        future = sync.Version.parse('v0.2.4')
+        packages = self.package_data(future)
+        old_names = future.packages()[:-1]
+        former = b''.join(line + b'\n' for line in packages[sync.MANIFEST].splitlines()
+                          if not line.endswith(b'.dmg'))
+        self.assertEqual(set(sync.read_manifest(former, old_names)), set(old_names))
+        with self.assertRaisesRegex(sync.SyncError, 'every required package'):
+            sync.read_manifest(former, future.packages())
+        with self.assertRaisesRegex(sync.SyncError, 'Unexpected or duplicate'):
+            sync.read_manifest(packages[sync.MANIFEST], old_names)
+        self.add_release(future)
+        release = self.releases_api[0]
+        for metadata in release['assets']:
+            if metadata['name'] == sync.BUNDLE:
+                data = self.remote[metadata['url']]
+                altered = json.loads(data)
+                altered['manifest'] = digest(former)
+                encoded = json.dumps(altered).encode()
+                self.assertEqual(len(data), len(encoded))
+                self.remote[metadata['url']] = encoded
+                self.remote[metadata['browser_download_url']] = encoded
+                metadata['digest'] = f'sha256:{digest(encoded)}'
+        with self.assertRaisesRegex(sync.SyncError, 'provenance verification failed'):
+            sync.sync(self.root)
+        self.assertEqual(self.current.resolve(), self.old)
+
+    def test_dmg_render_switches_versions_without_duplicate_link(self):
+        first = sync.Version.parse('v0.2.4-preview.1')
+        next_version = sync.Version.parse('v0.2.4')
+        html = sync.render(self.old_html, self.live, first)
+        updated = sync.render(html, first, next_version)
+        sync.verify_links(updated, next_version)
+        self.assertEqual(updated.count(next_version.arm64_dmg()), 1)
+        self.assertNotIn(first.tag, updated)
+        with self.assertRaisesRegex(sync.SyncError, 'archived website'):
+            sync.render(updated, next_version, self.live)
+
     def package_data(self, version):
         packages = {name: f'{version.tag}/{name}'.encode() for name in version.packages()}
         packages[sync.MANIFEST] = ''.join(f'{digest(data)}  {name}\n' for name, data in packages.items()).encode()
@@ -141,7 +221,7 @@ class ReleaseSyncTest(unittest.TestCase):
 
     def add_release(self, version, *, missing=None, draft=False, corrupt=None, digest_mismatch=False):
         assets = []
-        for asset_id, (name, data) in enumerate(self.release_data(version).items(), start=6 * len(self.releases_api) + 1):
+        for asset_id, (name, data) in enumerate(self.release_data(version).items(), start=10 * len(self.releases_api) + 1):
             if name == missing:
                 continue
             url = f'https://github.com/{sync.REPO}/releases/download/{version.tag}/{name}'

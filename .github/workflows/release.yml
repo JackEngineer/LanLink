@@ -14,6 +14,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       release-version: ${{ steps.version.outputs.release-version }}
+      arm64-dmg: ${{ steps.version.outputs.arm64-dmg }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,6 +42,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               print(f'version={version.base}', file=output)
               print(f'release-version={version.tag[1:]}', file=output)
+              print(f'arm64-dmg={version.arm64_dmg() or ""}', file=output)
           PY
       - run: npm run site:check
       - run: python3 -B -m unittest discover -s deploy/release-sync
@@ -83,16 +85,31 @@ jobs:
         env:
           LANLINK_RELEASE_VERSION: ${{ needs.validate.outputs.release-version }}
         run: ./scripts/windows/package.ps1
+      - name: Build Apple Silicon drag-to-install disk image
+        if: matrix.target == 'aarch64-apple-darwin' && needs.validate.outputs.arm64-dmg != ''
+        shell: bash
+        env:
+          DMG: ${{ needs.validate.outputs.arm64-dmg }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.release-version }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lanlink-dmg-venv"
+          "$RUNNER_TEMP/lanlink-dmg-venv/bin/python" -m pip install --no-deps --require-hashes --only-binary=:all: -r scripts/macos/dmg-requirements.txt
+          "$RUNNER_TEMP/lanlink-dmg-venv/bin/python" -m pip check
+          LANLINK_DMGBUILD="$RUNNER_TEMP/lanlink-dmg-venv/bin/dmgbuild" \
+            bash scripts/macos/build-dmg.sh dist/macos-aarch64-apple-darwin/LANLink.app \
+            "LANLink $RELEASE_VERSION" "dist/$DMG"
       - name: Stage final packages only
         shell: bash
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           TARGET: ${{ matrix.target }}
+          DMG: ${{ needs.validate.outputs.arm64-dmg }}
         run: |
           mkdir release
           cp "dist/LANLink-$VERSION-$TARGET.zip" release/
           if [ "$TARGET" = aarch64-apple-darwin ]; then
             cp "dist/macos-$TARGET/LANLink-$VERSION-$TARGET.pkg" release/
+            if [ -n "$DMG" ]; then cp "dist/$DMG" release/; fi
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -108,26 +125,28 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: package-*
           merge-multiple: true
           path: release
-      - name: Hash the exact four packages from this run
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
+      - name: Hash the exact packages required by this tag
         run: |
           python3 - <<'PY'
-          import hashlib, os
+          import hashlib, os, sys
           from pathlib import Path
+          sys.path.insert(0, 'deploy/release-sync')
+          from sync import Version
+          version = Version.parse(os.environ['GITHUB_REF_NAME'])
+          if version is None:
+              raise SystemExit('Cannot assemble packages for an invalid tag')
           root = Path('release')
-          prefix = f"LANLink-{os.environ['VERSION']}"
-          names = sorted([f'{prefix}-aarch64-apple-darwin.pkg',
-                          f'{prefix}-aarch64-apple-darwin.zip',
-                          f'{prefix}-x86_64-apple-darwin.zip',
-                          f'{prefix}-x86_64-pc-windows-msvc.zip'])
+          names = sorted(version.packages())
           if sorted(p.name for p in root.iterdir()) != names:
-              raise SystemExit('Release artifacts must contain exactly the four final packages')
+              raise SystemExit('Release artifacts do not match the exact packages required by this tag')
           lines = []
           for name in names:
               path = root / name

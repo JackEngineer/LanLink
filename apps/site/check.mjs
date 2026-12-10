@@ -103,8 +103,12 @@ assert.ok(
   Array.isArray(release.downloads) && release.downloads.length > 0,
   'Release must contain platforms',
 );
+const [, major, minor, patch] = release.tag.match(/^v(\d+)\.(\d+)\.(\d+)/).map(Number);
+const hasDmg = major > 0 || minor > 2 || (minor === 2 && patch >= 4);
+const baseVersion = release.tag.split('-')[0].slice(1);
 const platforms = new Set();
 const artifactUrls = [];
+let dmgCount = 0;
 for (const download of release.downloads) {
   assert.match(download.platform, /^[a-z0-9-]+$/);
   assert.ok(!platforms.has(download.platform), `Duplicate platform: ${download.platform}`);
@@ -113,10 +117,17 @@ for (const download of release.downloads) {
   assert.ok(Array.isArray(download.artifacts) && download.artifacts.length > 0);
   for (const artifact of download.artifacts) {
     assert.ok(
-      ['PKG', 'ZIP'].includes(artifact.format),
+      ['PKG', 'ZIP', 'DMG'].includes(artifact.format),
       `Unexpected artifact format: ${artifact.format}`,
     );
     assert.ok(artifact.url.startsWith(downloadBase), `Artifact outside release: ${artifact.url}`);
+    if (artifact.format === 'DMG') {
+      dmgCount += 1;
+      assert.ok(hasDmg, 'Historical releases must not advertise a DMG');
+      assert.equal(download.platform, 'macos-apple-silicon', 'DMG is only for Apple Silicon');
+      assert.equal(download.artifacts[0], artifact, 'DMG must appear first for Apple Silicon');
+      assert.equal(artifact.url, `${downloadBase}LANLink-${baseVersion}-aarch64-apple-darwin.dmg`);
+    }
     assert.ok(
       new RegExp(`^[A-Za-z0-9_-][A-Za-z0-9._-]*[.]${artifact.format.toLowerCase()}$`).test(
         artifact.url.slice(downloadBase.length),
@@ -126,6 +137,7 @@ for (const download of release.downloads) {
     artifactUrls.push(artifact.url);
   }
 }
+assert.equal(dmgCount, hasDmg ? 1 : 0, 'Expected exactly one DMG after the rollout');
 assert.equal(new Set(artifactUrls).size, artifactUrls.length, 'Duplicate download artifact');
 const releaseAssets = (text) =>
   new Set(text.match(/https:\/\/lanlink\.heyyami\.com\/downloads\/[^\s)"<>]+/g) ?? []);
