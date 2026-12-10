@@ -792,6 +792,57 @@ button:disabled {
   min-height: 100%;
 }
 
+.incoming-transfers {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 22dvh;
+  overflow-y: auto;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--blue-soft);
+}
+
+.incoming-transfers .button {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: left;
+}
+
+.incoming-transfers .button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-history > .transfer-list,
+.chat-history > .uploads {
+  max-width: 960px;
+  margin: 0 auto 14px;
+}
+
+.text-history {
+  flex: 0 1 auto;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  padding: 8px clamp(17px, 4vw, 44px);
+}
+
+.text-history summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.text-history-scroll {
+  max-height: 24dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-block: 10px;
+}
+
 .messages {
   display: flex;
   flex-direction: column;
@@ -873,6 +924,10 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #fff;
+}
+
+.attach-button {
+  align-self: stretch;
 }
 
 .composer:focus-within {
@@ -1062,6 +1117,8 @@ button:disabled {
 
 .file-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 5px;
 }
 
@@ -1326,6 +1383,7 @@ button:disabled {
   }
 
   .chat-history,
+  .text-history,
   .composer-area {
     padding-inline: 12px;
   }
@@ -1347,6 +1405,8 @@ button:disabled {
     align-items: center;
     flex-direction: row;
     justify-content: space-between;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 
   .settings-row {

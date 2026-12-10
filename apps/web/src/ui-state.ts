@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { Direction } from './lanlink'
 
 export type View = 'chat' | 'transfers' | 'settings'
 
@@ -12,6 +13,8 @@ interface Upload {
 }
 
 interface UiState {
+  transferFilter: Direction | 'all'
+  setTransferFilter: (filter: Direction | 'all') => void
   view: View
   peerId: string | null
   sidebarOpen: boolean
@@ -32,6 +35,8 @@ interface UiState {
 }
 
 export const useUi = create<UiState>((set) => ({
+  transferFilter: 'all',
+  setTransferFilter: (transferFilter) => set({ transferFilter }),
   view: 'chat',
   peerId: null,
   sidebarOpen: false,

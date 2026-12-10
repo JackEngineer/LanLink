@@ -4,7 +4,6 @@ import {
   Check,
   ChevronRight,
   Link2,
-  MessageSquare,
   Radio,
   Settings2,
   X,
@@ -76,8 +75,8 @@ export function Sidebar({
             aria-current={view === 'chat' ? 'page' : undefined}
             onClick={() => setView('chat')}
           >
-            <MessageSquare size={17} aria-hidden="true" />
-            聊天
+            <DeviceIcon size={17} />
+            设备
           </button>
           <button
             type="button"
