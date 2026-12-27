@@ -119,7 +119,7 @@ cd C:\actions-runner
 
 ### 4. 配置共享目录
 
-两台 Runner 需要能够访问同一个共享目录用于协调。可选方案：
+两台 Runner 需要能够访问**同一个**共享目录用于协调。macOS 与 Windows 上的本地路径通常不同，工作流通过分平台输入分别传入。
 
 #### 方案 A：网络共享（推荐）
 
@@ -133,7 +133,20 @@ cd C:\actions-runner
 net use Z: \\MacIP\lanlink-physical-ci
 ```
 
-然后在工作流中使用 `Z:\` 或 `/tmp/lanlink-physical-ci`。
+此时两端指向同一共享内容：
+- macOS 路径：`/tmp/lanlink-physical-ci`
+- Windows 路径：`Z:/`（或等价 UNC，例如 `//MacIP/lanlink-physical-ci`）
+
+工作流默认值与上述约定一致：
+| `workflow_dispatch` 输入 | 默认值 | 用途 |
+| --- | --- | --- |
+| `macos_rendezvous_dir` | `/tmp/lanlink-physical-ci` | macOS Runner 上的共享目录 |
+| `windows_rendezvous_dir` | `Z:/` | Windows Runner 上的共享目录 |
+| `timeout_seconds` | `180` | 各等待步骤超时（秒） |
+
+可选：在 Runner 进程环境中设置 `LANLINK_PHYSICAL_RENDEZVOUS_DIR`，可覆盖该平台对应的输入值（适合挂载盘符与默认值不同时的长期配置）。
+
+每次工作流运行会在共享目录下创建子目录 `${{ github.run_id }}-${{ github.run_attempt }}`，协调 JSON 只写入该子目录，避免沿用上一次运行残留的对端信息。
 
 #### 方案 B：修改工作流使用 HTTP 协调
 
@@ -174,9 +187,14 @@ where csc.exe
 ### 手动触发
 
 1. 在 GitHub 仓库页面，进入 **Actions** → **Physical dual-machine acceptance**
-2. 点击 **Run workflow** → **Run workflow**
-3. 等待两个任务（macOS 和 Windows）同时运行
-4. 任务完成后，下载产物查看日志和截图
+2. 点击 **Run workflow**
+3. 确认或修改输入：
+   - `macos_rendezvous_dir`（默认 `/tmp/lanlink-physical-ci`）
+   - `windows_rendezvous_dir`（默认 `Z:/`）
+   - `timeout_seconds`（默认 `180`）
+4. 点击 **Run workflow**
+5. 等待两个任务（macOS 和 Windows）同时运行
+6. 任务完成后，下载产物查看日志和截图
 
 ### 预期结果
 
@@ -218,7 +236,9 @@ PASS physical dual-machine acceptance test completed
 
 - 验证网络共享配置和权限
 - 检查 macOS 防火墙是否允许文件共享
-- 在 Windows 上测试能否访问 `\\MacIP\lanlink-physical-ci`
+- 在 Windows 上测试能否访问 `\\MacIP\lanlink-physical-ci` 与 `Z:\`
+- 确认工作流传入的是**各平台本地可见路径**（Windows 不要再传 `/tmp/...`）
+- 确认两端写入的是同一 `run_id` 子目录（日志中的 `Coordination directory`）
 
 #### 超时错误
 
