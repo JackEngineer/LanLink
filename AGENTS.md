@@ -30,8 +30,9 @@ LANLink 面向 macOS 和 Windows。桌面设备运行 Rust Agent，用户在 LAN
 | 官网安装包同步 | `python3 -B -m unittest discover -s deploy/release-sync` |
 | 桌面互传与断线恢复 | 按[验收记录](docs/acceptance.md#可复现集成验证)运行 `scripts/smoke.py` |
 | 手机扫码和记住浏览器 | 构建 Agent 与网页后，使用 `scripts/mobile-smoke.py` 和 `scripts/mobile-remember-smoke.py`，参见[扫码验收记录](docs/acceptance.md#扫码传文件) |
+| 物理双机局域网互通 | 自托管 Runner 自动化测试见 [Physical dual-machine acceptance](.github/workflows/physical.yml)，配置说明见[自托管测试指南](docs/self-hosted-physical-test.md)；手动验收参照[物理双机验收](docs/physical-final.md) |
 
-集成验证使用隔离数据目录。安装、登录启动和卸载在对应原生平台验证，真实局域网互通参照[物理双机验收](docs/physical-final.md)。在 PR 中写明实际验证的平台、候选提交或安装包，以及未执行的项目。
+集成验证使用隔离数据目录。安装、登录启动和卸载在对应原生平台验证。自动化物理双机测试（`.github/workflows/physical.yml`）在自托管 Mac 和 Windows Runner 上执行地址连接、双向配对、中文消息交换和约 1 MiB 文件双向传输及 SHA-256 验证。该测试使用真实局域网但不依赖 mDNS 自动发现。大文件、断点续传和实际网络切换仍需手动验证，参照[物理双机验收](docs/physical-final.md)。在 PR 中写明实际验证的平台、候选提交或安装包，以及未执行的项目。
 
 ## 官网与安装包发布
 
