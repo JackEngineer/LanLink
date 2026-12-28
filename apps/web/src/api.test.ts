@@ -68,6 +68,49 @@ describe('local Agent requests', () => {
     )
   })
 
+  it('reads discovery status and triggers discovery refresh with local authentication', async () => {
+    const status = {
+      local_ip: '192.168.1.15',
+      local_ips: ['192.168.1.15'],
+      tcp_port: 38762,
+      udp_port: 38763,
+      platform: 'macos',
+      mdns: { status: 'active' },
+      udp: { status: 'active' },
+      vpn_or_virtual_detected: false,
+      multiple_subnets: false,
+      started_at: 100,
+      last_refresh_at: 200,
+      hints: [],
+    }
+    const fetchMock = mockFetch(
+      Response.json({ token: 'launch-token' }),
+      Response.json(status),
+      Response.json({ token: 'launch-token' }),
+      Response.json(status),
+    )
+
+    await expect(api.discovery()).resolves.toEqual(status)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/discovery',
+      expect.objectContaining({
+        mode: 'same-origin',
+        headers: { 'X-LANLink-Token': 'launch-token' },
+      }),
+    )
+
+    await expect(api.refreshDiscovery()).resolves.toEqual(status)
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      '/api/v1/discovery/refresh',
+      expect.objectContaining({
+        method: 'POST',
+        headers: new Headers({ 'X-LANLink-Token': 'launch-token' }),
+      }),
+    )
+  })
+
   it('sends the exact remote endpoint to the local service without confirming any pairing', async () => {
     const address = '192.168.1.77:43210'
     const fetchMock = mockFetch(

@@ -9,6 +9,8 @@ All routes use `/api/v1`. JSON response arrays are bare arrays. Errors use `{ "e
 - GET device -> Device
 - PATCH device `{name}` -> Device
 - GET devices -> Peer[]
+- GET discovery -> DiscoveryStatus. Requires `X-LANLink-Token`. Exposes preferred local LAN IPv4 address(es), mDNS/UDP broadcast channel health, multi-NIC/VPN flags and actionable troubleshooting hints.
+- POST discovery/refresh -> DiscoveryStatus. Triggers an immediate dual-channel re-probe (UDP broadcast burst + mDNS refresh) and returns updated discovery diagnostics.
 - GET connection-addresses -> `{addresses:string[]}`. Requires `X-LANLink-Token`. Each entry contains a local private or link-local IPv4 address and the actual peer TCP listener port. An empty list means this computer has no eligible address to share.
 - POST connections `{address:string}` -> `{peer_id:string}`. Accepts one private or link-local IPv4 address, optionally followed by a TCP port (default 38762). The Agent verifies the device identity in a Noise handshake before returning a hint for pairing or authenticated reconnect. Manual lookup grants no trust. A new peer still requires the existing pair and confirm routes.
 - POST devices/{id}/pair -> `{id:string}` pairing attempt

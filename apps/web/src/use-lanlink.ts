@@ -9,6 +9,7 @@ export const agentKeys = {
   health: [...agentKey, 'health'],
   device: [...agentKey, 'device'],
   peers: [...agentKey, 'peers'],
+  discovery: [...agentKey, 'discovery'],
   connectionAddresses: [...agentKey, 'connection-addresses'],
   pairings: [...agentKey, 'pairings'],
   settings: [...agentKey, 'settings'],

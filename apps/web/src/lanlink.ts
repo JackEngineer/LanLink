@@ -22,6 +22,42 @@ export interface Peer extends Device {
   paired: boolean
 }
 
+export type ChannelState = 'active' | 'disabled' | 'error'
+
+export interface ChannelHealth {
+  status: ChannelState
+  error?: string
+}
+
+export type DiscoveryHintKind =
+  | 'no_lan_interface'
+  | 'macos_local_network_permission'
+  | 'windows_firewall'
+  | 'multi_nic_or_vpn'
+  | 'udp_broadcast_error'
+  | 'mdns_error'
+
+export interface DiscoveryHint {
+  kind: DiscoveryHintKind
+  title: string
+  detail: string
+}
+
+export interface DiscoveryStatus {
+  local_ip: string | null
+  local_ips: string[]
+  tcp_port: number
+  udp_port: number
+  platform: string
+  mdns: ChannelHealth
+  udp: ChannelHealth
+  vpn_or_virtual_detected: boolean
+  multiple_subnets: boolean
+  started_at: number
+  last_refresh_at: number
+  hints: DiscoveryHint[]
+}
+
 export interface Pairing {
   id: string
   peer_id: string

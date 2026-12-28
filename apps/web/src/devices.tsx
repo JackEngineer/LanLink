@@ -5,34 +5,115 @@ import {
   ChevronRight,
   Link2,
   MessageSquare,
+  QrCode,
   Radio,
+  RefreshCw,
   Settings2,
   X,
 } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { api } from './api'
 import { DeviceIcon, InlineError, Modal } from './components'
-import { platformName, type Device, type Pairing, type Peer } from './lanlink'
+import {
+  platformName,
+  type Device,
+  type DiscoveryHint,
+  type DiscoveryStatus,
+  type Pairing,
+  type Peer,
+} from './lanlink'
 import { agentKey } from './use-lanlink'
 import { useUi } from './ui-state'
+
+export const DISCOVERY_EMPTY_DELAY_MS = 5_000
 
 interface SidebarProps {
   device: Device | undefined
   peers: Peer[]
+  discovery?: DiscoveryStatus
+  refreshing?: boolean
   agentStatus: string
   agentAvailable: boolean
   peersLoading: boolean
   incomingCount: number
+  onRefresh?: () => void
   onConnect: () => void
+  onMobile?: () => void
+}
+
+function defaultDiagnosticHints(platform?: string): DiscoveryHint[] {
+  const os = (platform ?? '').toLowerCase()
+  if (os === 'macos') {
+    return [
+      {
+        kind: 'macos_local_network_permission',
+        title: '暂未发现同网设备',
+        detail:
+          '请检查 macOS「系统设置 → 隐私与安全性 → 本地网络」权限，确认同一 Wi-Fi 且未开启 VPN 隧道。',
+      },
+    ]
+  }
+  if (os === 'windows') {
+    return [
+      {
+        kind: 'windows_firewall',
+        title: '暂未发现同网设备',
+        detail:
+          '请检查 Windows 防火墙是否放行专用网络，确认同一 Wi-Fi 且未开启 VPN 隧道。',
+      },
+    ]
+  }
+  return [
+    {
+      kind: 'multi_nic_or_vpn',
+      title: '暂未发现同网设备',
+      detail:
+        '请确认两台设备在同一局域网，检查系统防火墙及多网卡 / VPN 网段是否一致。',
+    },
+  ]
+}
+
+function useDiscoveryEmptyElapsed(
+  active: boolean,
+  startedAt: number | undefined,
+): boolean {
+  const computeElapsed = (start: number | undefined) =>
+    start !== undefined && Date.now() - start >= DISCOVERY_EMPTY_DELAY_MS
+
+  const [elapsed, setElapsed] = useState(() => computeElapsed(startedAt))
+
+  useEffect(() => {
+    if (!active) {
+      return
+    }
+    const remaining =
+      startedAt !== undefined
+        ? Math.max(0, DISCOVERY_EMPTY_DELAY_MS - (Date.now() - startedAt))
+        : DISCOVERY_EMPTY_DELAY_MS
+    if (remaining === 0) {
+      const immediate = window.setTimeout(() => setElapsed(true), 0)
+      return () => window.clearTimeout(immediate)
+    }
+    const timer = window.setTimeout(() => setElapsed(true), remaining)
+    return () => window.clearTimeout(timer)
+  }, [active, startedAt])
+
+  if (!active) return false
+  return elapsed || computeElapsed(startedAt)
 }
 
 export function Sidebar({
   device,
   peers,
+  discovery,
+  refreshing = false,
   agentStatus,
   agentAvailable,
   peersLoading,
   incomingCount,
+  onRefresh,
   onConnect,
+  onMobile,
 }: SidebarProps) {
   const peerId = useUi((state) => state.peerId)
   const view = useUi((state) => state.view)
@@ -40,8 +121,21 @@ export function Sidebar({
   const setView = useUi((state) => state.setView)
   const selectPeer = useUi((state) => state.selectPeer)
   const setSidebarOpen = useUi((state) => state.setSidebarOpen)
-  const paired = peers.filter((peer) => peer.paired)
+
+  // 已配对设备置顶，组内按在线优先、名称升序排列
+  const paired = [...peers.filter((peer) => peer.paired)].sort(
+    (a, b) =>
+      Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
+  )
   const nearby = peers.filter((peer) => !peer.paired && peer.online)
+  const showEmptyDiagnostics = useDiscoveryEmptyElapsed(
+    agentAvailable && !peersLoading && nearby.length === 0,
+    discovery?.started_at,
+  )
+  const hints =
+    discovery && discovery.hints.length > 0
+      ? discovery.hints
+      : defaultDiagnosticHints(discovery?.platform ?? device?.platform)
 
   return (
     <>
@@ -105,31 +199,115 @@ export function Sidebar({
           </button>
         </nav>
         <div className="device-list">
-          <DeviceGroup
-            title="已配对"
-            peers={paired}
-            agentAvailable={agentAvailable}
-            selectedId={view === 'chat' ? peerId : null}
-            onSelect={selectPeer}
-            empty={peersLoading ? '正在读取设备…' : '暂无已配对设备'}
-          />
+          {paired.length > 0 && (
+            <DeviceGroup
+              title="已配对"
+              peers={paired}
+              agentAvailable={agentAvailable}
+              selectedId={view === 'chat' ? peerId : null}
+              onSelect={selectPeer}
+            />
+          )}
           <DeviceGroup
             title="附近设备"
             peers={nearby}
             agentAvailable={agentAvailable}
             selectedId={view === 'chat' ? peerId : null}
             onSelect={selectPeer}
-            empty={peersLoading ? '正在读取设备…' : '暂未发现其他设备'}
+            action={
+              onRefresh && (
+                <button
+                  type="button"
+                  className="icon-button discovery-refresh"
+                  aria-label="刷新附近设备"
+                  title="重新探测局域网设备"
+                  disabled={!agentAvailable || refreshing}
+                  onClick={onRefresh}
+                >
+                  <RefreshCw
+                    size={14}
+                    className={refreshing ? 'spin' : undefined}
+                    aria-hidden="true"
+                  />
+                </button>
+              )
+            }
+            emptyContent={
+              !agentAvailable || peersLoading ? (
+                <p className="device-empty">正在读取设备…</p>
+              ) : !showEmptyDiagnostics ? (
+                <p className="discovery-scanning" role="status">
+                  <Radio size={14} aria-hidden="true" />
+                  正在自动发现同网设备…
+                </p>
+              ) : (
+                <div className="discovery-empty" role="status">
+                  <div className="discovery-local-ip">
+                    <span>本机 IP</span>
+                    <code>{discovery?.local_ip ?? '未检测到局域网 IP'}</code>
+                  </div>
+                  <ul className="discovery-hints">
+                    {hints.map((hint, index) => (
+                      <li key={`${hint.kind}-${index}`}>
+                        <strong>{hint.title}</strong>
+                        <span>{hint.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="discovery-fallback">
+                    <button
+                      type="button"
+                      className="discovery-fallback-link"
+                      aria-haspopup="dialog"
+                      disabled={!agentAvailable}
+                      onClick={onConnect}
+                    >
+                      <Link2 size={13} aria-hidden="true" />
+                      手动连 IP
+                    </button>
+                    {onMobile && (
+                      <button
+                        type="button"
+                        className="discovery-fallback-link"
+                        aria-haspopup="dialog"
+                        disabled={!agentAvailable}
+                        onClick={onMobile}
+                      >
+                        <QrCode size={13} aria-hidden="true" />
+                        扫码
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            }
           />
-          <button
-            type="button"
-            className="button button-small ml-2 mt-2"
-            aria-haspopup="dialog"
-            disabled={!agentAvailable}
-            onClick={onConnect}
-          >
-            <Link2 size={15} aria-hidden="true" /> 通过地址连接
-          </button>
+          {(!showEmptyDiagnostics || nearby.length > 0) && (
+            <div className="sidebar-fallback-row">
+              <button
+                type="button"
+                className="discovery-fallback-link"
+                aria-haspopup="dialog"
+                disabled={!agentAvailable}
+                onClick={onConnect}
+              >
+                <Link2 size={13} aria-hidden="true" />
+                手动连 IP
+              </button>
+              {onMobile && (
+                <button
+                  type="button"
+                  className="discovery-fallback-link"
+                  aria-haspopup="dialog"
+                  disabled={!agentAvailable}
+                  onClick={onMobile}
+                >
+                  <QrCode size={13} aria-hidden="true" />
+                  扫码
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div className="sidebar-footer">
           <span className="device-avatar">
@@ -160,57 +338,74 @@ function DeviceGroup({
   agentAvailable,
   selectedId,
   onSelect,
-  empty,
+  action,
+  emptyContent,
 }: {
   title: string
   peers: Peer[]
   agentAvailable: boolean
   selectedId: string | null
   onSelect: (id: string) => void
-  empty: string
+  action?: ReactNode
+  emptyContent?: ReactNode
 }) {
   return (
     <div className="device-group">
-      <h2>{title}</h2>
+      <div className="device-group-header">
+        <h2>{title}</h2>
+        {action}
+      </div>
       {peers.length === 0 ? (
-        <p className="device-empty">{empty}</p>
+        emptyContent
       ) : (
         <ul>
-          {peers.map((peer) => (
-            <li key={peer.id}>
-              <button
-                type="button"
-                className="device-row"
-                aria-pressed={selectedId === peer.id}
-                onClick={() => onSelect(peer.id)}
-              >
-                <span className="device-avatar">
-                  <DeviceIcon platform={peer.platform} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="device-name" title={peer.name}>
-                    {peer.name}
-                  </span>
-                  <span className="device-detail">
-                    {platformName(peer.platform)} ·{' '}
-                    {agentAvailable
-                      ? peer.online
-                        ? '在线'
-                        : '离线'
-                      : '状态未知'}
-                  </span>
-                </span>
-                <span
+          {peers.map((peer) => {
+            const primaryIp = peer.addresses[0]
+            return (
+              <li key={peer.id}>
+                <button
+                  type="button"
                   className={
-                    agentAvailable && peer.online
-                      ? 'status-dot status-online'
-                      : 'status-dot'
+                    agentAvailable && !peer.online
+                      ? 'device-row device-row-offline'
+                      : 'device-row'
                   }
-                  aria-hidden="true"
-                />
-              </button>
-            </li>
-          ))}
+                  aria-pressed={selectedId === peer.id}
+                  onClick={() => onSelect(peer.id)}
+                >
+                  <span className="device-avatar">
+                    <DeviceIcon platform={peer.platform} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="device-name" title={peer.name}>
+                      {peer.name}
+                    </span>
+                    <span className="device-detail">
+                      {platformName(peer.platform)} ·{' '}
+                      {agentAvailable
+                        ? peer.online
+                          ? '在线'
+                          : '离线'
+                        : '状态未知'}
+                    </span>
+                    {primaryIp && (
+                      <span className="device-ip" title={primaryIp}>
+                        {primaryIp}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={
+                      agentAvailable && peer.online
+                        ? 'status-dot status-online'
+                        : 'status-dot'
+                    }
+                    aria-hidden="true"
+                  />
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>

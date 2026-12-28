@@ -1,5 +1,6 @@
 import type {
   Device,
+  DiscoveryStatus,
   Health,
   Message,
   MobileFile,
@@ -191,6 +192,12 @@ export const api = {
   device: () => request<Device>('/device'),
   rename: (name: string) => mutate<Device>('PATCH', '/device', { name }),
   peers: () => request<Peer[]>('/devices'),
+  discovery: async (signal?: AbortSignal) =>
+    request<DiscoveryStatus>('/discovery', {
+      headers: { [tokenHeader]: await sessionToken(signal) },
+      signal,
+    }),
+  refreshDiscovery: () => mutate<DiscoveryStatus>('POST', '/discovery/refresh'),
   connectionAddresses: async (signal?: AbortSignal) =>
     request<{ addresses: string[] }>('/connection-addresses', {
       headers: { [tokenHeader]: await sessionToken(signal) },

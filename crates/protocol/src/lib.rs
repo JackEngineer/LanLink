@@ -118,6 +118,55 @@ pub struct Trust {
     pub revoked: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelState {
+    Active,
+    Disabled,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelHealth {
+    pub status: ChannelState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryHintKind {
+    NoLanInterface,
+    MacosLocalNetworkPermission,
+    WindowsFirewall,
+    MultiNicOrVpn,
+    UdpBroadcastError,
+    MdnsError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveryHint {
+    pub kind: DiscoveryHintKind,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveryStatus {
+    pub local_ip: Option<String>,
+    pub local_ips: Vec<String>,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    pub platform: String,
+    pub mdns: ChannelHealth,
+    pub udp: ChannelHealth,
+    pub vpn_or_virtual_detected: bool,
+    pub multiple_subnets: bool,
+    pub started_at: i64,
+    pub last_refresh_at: i64,
+    pub hints: Vec<DiscoveryHint>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Control {

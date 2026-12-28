@@ -1,4 +1,5 @@
 use crate::{
+    discovery,
     files::{self, UploadGuard},
     manual, mobile, network,
     state::State as App,
@@ -59,6 +60,8 @@ pub fn router(state: Arc<App>, web_dir: std::path::PathBuf, updater: upgrade::Up
         .route("/api/v1/session", get(session))
         .route("/api/v1/device", get(device).patch(rename))
         .route("/api/v1/devices", get(peers))
+        .route("/api/v1/discovery", get(discovery_status))
+        .route("/api/v1/discovery/refresh", post(refresh_discovery))
         .route("/api/v1/connection-addresses", get(connection_addresses))
         .route(
             "/api/v1/connections",
@@ -158,8 +161,10 @@ async fn protect(State(state): State<Arc<App>>, request: Request, next: Next) ->
     {
         return deny();
     }
-    if request.uri().path() == "/api/v1/connection-addresses"
-        && headers.get("x-lanlink-token").and_then(|v| v.to_str().ok()) != Some(&state.token)
+    if matches!(
+        request.uri().path(),
+        "/api/v1/connection-addresses" | "/api/v1/discovery"
+    ) && headers.get("x-lanlink-token").and_then(|v| v.to_str().ok()) != Some(&state.token)
     {
         return deny();
     }
@@ -216,6 +221,12 @@ async fn rename(State(s): State<Arc<App>>, Json(input): Json<Rename>) -> Api<Dev
 }
 async fn peers(State(s): State<Arc<App>>) -> Api<Vec<Peer>> {
     Ok(Json(s.peers().await?))
+}
+async fn discovery_status(State(s): State<Arc<App>>) -> Json<DiscoveryStatus> {
+    Json(s.discovery.read().await.clone())
+}
+async fn refresh_discovery(State(s): State<Arc<App>>) -> Json<DiscoveryStatus> {
+    Json(discovery::trigger_refresh(&s).await)
 }
 async fn connection_addresses(State(s): State<Arc<App>>) -> Api<Value> {
     let addresses: Vec<_> = manual::interface_addresses()
@@ -561,6 +572,8 @@ mod tests {
         };
         for (method, path) in [
             ("GET", "/api/v1/connection-addresses"),
+            ("GET", "/api/v1/discovery"),
+            ("POST", "/api/v1/discovery/refresh"),
             ("POST", "/api/v1/connections"),
         ] {
             for (origin, token) in [
@@ -576,6 +589,29 @@ mod tests {
                 );
             }
         }
+        let discovery_res = app
+            .clone()
+            .oneshot(request(
+                "GET",
+                "/api/v1/discovery",
+                &state.origin,
+                &state.token,
+            ))
+            .await?;
+        assert_eq!(discovery_res.status(), StatusCode::OK);
+        let refresh_res = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/discovery/refresh",
+                &state.origin,
+                &state.token,
+            ))
+            .await?;
+        assert_eq!(refresh_res.status(), StatusCode::OK);
+        let refresh_body = to_bytes(refresh_res.into_body(), 4096).await?;
+        let parsed: DiscoveryStatus = serde_json::from_slice(&refresh_body)?;
+        assert_eq!(parsed.udp_port, discovery::UDP_DISCOVERY_PORT);
         let result = app
             .clone()
             .oneshot(request(
