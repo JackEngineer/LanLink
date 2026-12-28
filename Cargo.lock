@@ -1113,6 +1113,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "snow",
+ "socket2",
  "sqlx",
  "tempfile",
  "tokio",

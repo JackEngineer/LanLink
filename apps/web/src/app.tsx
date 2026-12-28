@@ -26,9 +26,22 @@ export function App() {
   const health = useAgentQuery(agentKeys.health, () => api.health(), 5_000)
   const device = useAgentQuery(agentKeys.device, api.device, poll)
   const devices = useAgentQuery(agentKeys.peers, api.peers, poll)
+  const discovery = useAgentQuery(
+    agentKeys.discovery,
+    () => api.discovery(),
+    poll,
+    health.isSuccess,
+  )
   const pairings = useAgentQuery(agentKeys.pairings, api.pairings, poll)
   const transfers = useAgentQuery(agentKeys.transfers, api.transfers, poll)
   const settings = useAgentQuery(agentKeys.settings, api.settings, poll)
+  const refreshDiscovery = useMutation({
+    mutationFn: api.refreshDiscovery,
+    onSuccess: (status) => {
+      client.setQueryData(agentKeys.discovery, status)
+      void client.invalidateQueries({ queryKey: agentKeys.peers })
+    },
+  })
   const view = useUi((state) => state.view)
   const peerId = useUi((state) => state.peerId)
   const sidebarOpen = useUi((state) => state.sidebarOpen)
@@ -94,11 +107,15 @@ export function App() {
       <Sidebar
         device={device.data}
         peers={peers}
+        discovery={discovery.data}
+        refreshing={refreshDiscovery.isPending}
         agentStatus={agentStatus}
         agentAvailable={agentAvailable}
         peersLoading={devices.isPending}
         incomingCount={incomingCount}
+        onRefresh={() => refreshDiscovery.mutate()}
         onConnect={() => setConnectOpen(true)}
+        onMobile={() => setMobileOpen(true)}
       />
       <main className="main">
         <header className="main-header">

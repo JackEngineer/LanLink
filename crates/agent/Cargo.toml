@@ -19,6 +19,7 @@ lanlink-transport.workspace = true
 axum = { version = "0.8", features = ["ws", "multipart"] }
 mdns-sd = "0.21"
 if-addrs = "0.15"
+socket2 = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"

@@ -167,6 +167,8 @@ async fn main() -> Result<()> {
         tcp_port,
         mobile: Mutex::new(None),
         outbox: tokio::sync::Notify::new(),
+        discovery: RwLock::new(discovery::initial_status(tcp_port, !args.no_mdns)),
+        discovery_refresh: tokio::sync::Notify::new(),
     });
     sqlx::query("DELETE FROM uploads")
         .execute(&state.store.pool)
@@ -176,17 +178,7 @@ async fn main() -> Result<()> {
     for peer in args.peer {
         network::add_manual(&state, &peer).await?;
     }
-    let mdns = if args.no_mdns {
-        None
-    } else {
-        match discovery::start(state.clone()).await {
-            Ok(daemon) => Some(daemon),
-            Err(error) => {
-                tracing::warn!(%error, "mDNS unavailable; manual connections remain available");
-                None
-            }
-        }
-    };
+    let discovery_handle = discovery::start(state.clone(), !args.no_mdns).await;
     network::start_reconnect(state.clone());
     let listener_state = state.clone();
     tokio::spawn(async move {
@@ -220,16 +212,7 @@ async fn main() -> Result<()> {
                 }
             }
             mobile::shutdown(&state).await;
-            if let Some(mdns) = mdns
-                && let Ok(stopped) = mdns.shutdown()
-                && !matches!(
-                    tokio::time::timeout(std::time::Duration::from_secs(3), stopped.recv_async())
-                        .await,
-                    Ok(Ok(_))
-                )
-            {
-                tracing::warn!("mDNS shutdown did not complete within three seconds");
-            }
+            discovery_handle.shutdown().await;
         });
     tokio::select! {
         result = server => result?,

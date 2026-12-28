@@ -56,6 +56,8 @@ pub struct State {
     pub mobile: Mutex<Option<Arc<crate::mobile::Session>>>,
     pub mobile_trust: Arc<crate::mobile_trust::Registry>,
     pub outbox: tokio::sync::Notify,
+    pub discovery: RwLock<DiscoveryStatus>,
+    pub discovery_refresh: tokio::sync::Notify,
 }
 impl State {
     pub fn changed(&self) {
@@ -146,7 +148,13 @@ impl State {
             }
         }
         let mut peers: Vec<_> = peers.into_values().collect();
-        peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
+        peers.sort_by(|a, b| {
+            b.paired
+                .cmp(&a.paired)
+                .then_with(|| b.online.cmp(&a.online))
+                .then_with(|| a.device.name.cmp(&b.device.name))
+                .then_with(|| a.device.id.cmp(&b.device.id))
+        });
         Ok(peers)
     }
     pub async fn revoke(&self, id: &str) -> Result<()> {
@@ -309,5 +317,7 @@ pub async fn test_state(root: &std::path::Path) -> Result<State> {
         tcp_port: 0,
         mobile: Mutex::new(None),
         outbox: tokio::sync::Notify::new(),
+        discovery: RwLock::new(crate::discovery::initial_status(0, false)),
+        discovery_refresh: tokio::sync::Notify::new(),
     })
 }
